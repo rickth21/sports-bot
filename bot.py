@@ -13938,6 +13938,65 @@ def elim_content(d):
     return line
 
 
+def _elim_anim_frames(html_text, width=1100):
+    """GIF drawn one complete frame at a time (one Chrome screenshot per frame). Used when Playwright is missing: the
+    older one-screenshot grid leaves parts of this big card unpainted in most frames."""
+    import io
+    import subprocess
+    import tempfile
+    try:
+        from PIL import Image
+    except Exception:  # noqa: BLE001
+        return None
+    chrome = find_chrome()
+    if not chrome:
+        return None
+    try:
+        html_text = inline_images(html_text)
+    except Exception:  # noqa: BLE001
+        pass
+    seek = ("<script>(function(){var t=new URLSearchParams(location.search).get('t');"
+            "if(t)document.documentElement.style.setProperty('--t',t);})();</script>")
+    card = html_text.replace("</style>", ANIM_CSS + ANIM_FREEZE + "</style>", 1).replace("</head>", seek + "</head>", 1)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "card.html"
+            src.write_text(card)
+            base = _gif_nice() + [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                                  "--virtual-time-budget=9000"]
+            dom = subprocess.run(base + [f"--window-size={width},3000", "--dump-dom", src.as_uri()],
+                                 check=True, timeout=60, capture_output=True, text=True).stdout
+            m = re.search(r'data-h="(\d+)"', dom)
+            height = int(m.group(1)) if m else 900
+            frames = []
+            for i in range(ANIM_FRAMES):
+                out = Path(d) / f"f{i:02d}.png"
+                subprocess.run(base + ["--force-device-scale-factor=1", f"--window-size={width},{height}",
+                                       f"--screenshot={out}", src.as_uri() + f"?t={i * ANIM_SECONDS / ANIM_FRAMES:.3f}"],
+                               check=True, timeout=60, capture_output=True)
+                frames.append(Image.open(out).convert("RGB"))
+        picks = frames[::5]
+        sheet = Image.new("RGB", (width // 2, (height // 2) * len(picks)))
+        for k, f0 in enumerate(picks):
+            sheet.paste(f0.resize((width // 2, height // 2)), (0, (height // 2) * k))
+        pal = sheet.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+        q = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+        buf = io.BytesIO()
+        q[0].save(buf, format="GIF", save_all=True, append_images=q[1:], loop=0,
+                  duration=int(ANIM_SECONDS * 1000 / ANIM_FRAMES), optimize=True, disposal=1)
+        data = buf.getvalue()
+        return data if len(data) <= 9_000_000 else None
+    except Exception as e:  # noqa: BLE001
+        log(f"eliminated animation (frame by frame) failed: {e}")
+        return None
+
+
+def elim_anim(html_text):
+    if _playwright_ok():
+        return _render_anim_tall(html_text)               # server: Playwright draws every frame completely
+    return _elim_anim_frames(html_text)
+
+
 def post_elim(sport, rid, settings=None):
     d = elim_data(sport, rid, settings)
     html_text = elim_html(d)
@@ -13945,7 +14004,7 @@ def post_elim(sport, rid, settings=None):
     content = elim_content(d)
     gif = None
     try:
-        gif = _render_anim_tall(html_text)                # the card's own layout (no in-game resizing passes)
+        gif = elim_anim(html_text)                        # the card's own layout (no in-game resizing passes)
     except Exception as ex:  # noqa: BLE001
         log(f"eliminated animation failed: {ex}")
     if gif:
