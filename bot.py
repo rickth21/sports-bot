@@ -177,7 +177,8 @@ def discord(hook, embed, label="", content=None, files=None):
     if content:
         payload["content"] = content
         roles = re.findall(r"<@&(\d+)>", content)
-        payload["allowed_mentions"] = {"parse": [], "roles": roles}
+        users = sorted(set(re.findall(r"<@!?(\d+)>", content)))          # user tags ping too (e.g. the eliminated post)
+        payload["allowed_mentions"] = {"parse": [], "roles": roles, "users": users[:100]}
     variants = []
     if files and not embeds and _v2_on():
         variants.append((_v2_payload(payload, files), True))          # newer layout: shown bigger in the channel
@@ -13608,6 +13609,424 @@ def _render_anim_timed(html_text, width=None):          # used by the timing/boo
     if _playwright_ok():
         return _render_anim_pw(html_text, width)          # never falls back to the flickery way on the server
     return _render_anim_grid(html_text, width)
+
+
+# ------------------------------------------------ ELIMINATED (Rick's owner: "when someone gets officially eliminated make a
+#   dramatic and exciting post at midday the next day and tag them and offer condolences but a supportive animated graphic
+#   talking about how they have a higher pick most likely for the draft and a comment on next years draft and its potential
+#   ... Should never be bunched together, one each").
+#   * every 30 min: playoff_status() per roster; a roster that turns 'out' gets due = next calendar day hour_uk (UK).
+#     The very first run of this feature (no st["elim"] yet): rosters already out are due at once.
+#   * every check: at most ONE post, and 15+ minutes after the last one. Marked posted only when Discord took it.
+#   * the card: ELIMINATED stamp + condolences, the projected rookie pick (standings: wins, then PF, worst = x.01),
+#     owned / traded picks for the next two drafts, the young core and roster age, and an editable class-watch note.
+#   Config <sport>.elim_posts: enabled, hour_uk, discord_users {Sleeper display name: Discord user id}, class_watch.
+
+ELIM_SKILL = ("QB", "RB", "WR", "TE")
+ELIM_CSS = """
+body,.card{width:1100px!important}
+.card{background:radial-gradient(120% 90% at 0% 0%,rgba(200,16,46,.55) 0%,rgba(13,18,32,0) 55%),
+ radial-gradient(90% 80% at 100% 100%,rgba(245,185,66,.32) 0%,rgba(13,18,32,0) 60%),#0b0e18!important}
+.card .bg{opacity:.22!important}
+.card::before{content:'';position:absolute;inset:0;pointer-events:none;
+ background:repeating-linear-gradient(135deg,rgba(255,255,255,.022) 0 2px,transparent 2px 14px)}
+.in{padding:20px 28px 16px!important}
+.top{font-size:18px!important;letter-spacing:1.6px!important}.top img{width:30px!important;height:30px!important}
+.top .pill{font-size:17px!important;padding:5px 12px!important;border-color:#f5b942!important;color:#ffe3a3!important;font-weight:900}
+.disp{font-family:Anton,Impact,'Arial Narrow Bold',Inter,sans-serif;font-weight:400;letter-spacing:.5px}
+.eh{position:relative;display:grid;grid-template-columns:150px minmax(0,1fr);gap:22px;align-items:center;margin-top:14px;
+ padding:16px 20px;border-radius:18px;background:linear-gradient(100deg,rgba(120,10,24,.55),rgba(20,16,30,.55) 62%,rgba(20,16,30,.2));
+ box-shadow:inset 0 0 0 2px rgba(255,90,100,.35);overflow:hidden}
+.eh .av,.eh img.av{width:150px;height:150px;border-radius:50%;object-fit:cover;background:#3a1218;display:flex;align-items:center;
+ justify-content:center;font-weight:900;font-size:64px;box-shadow:0 0 0 5px #0b0e18,0 0 0 9px #e5383b,0 0 34px rgba(229,56,59,.65);
+ filter:saturate(.75)}
+.eh .kk{font-size:19px;font-weight:900;letter-spacing:3px;color:#ff9a9e}
+.eh .nm2{font-size:66px;line-height:1.02;text-transform:uppercase;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:clip;
+ max-width:600px;text-shadow:0 4px 0 rgba(0,0,0,.35)}
+.eh .nm2.l1{font-size:54px}.eh .nm2.l2{font-size:44px}
+.eh .sb{font-size:22px;font-weight:800;color:#e6e9ef;margin-top:6px}
+.eh .sb b{color:#fff}.eh .sb i{font-style:normal;color:#ff9a9e}
+.eh .cd{font-size:20px;color:#dbe0ea;margin-top:8px;line-height:1.35;max-width:500px}
+.eh .cd b{color:#ffe3a3}
+.stw{position:absolute;right:26px;top:50%;margin-top:-62px;width:330px;height:124px;display:flex;align-items:center;justify-content:center}
+.fl{position:absolute;inset:-60px;border-radius:50%;background:radial-gradient(circle,rgba(255,60,70,.75) 0%,rgba(255,60,70,0) 62%);opacity:0;
+ animation:e_flash 2s linear infinite}
+.estamp{position:relative;font-size:58px;color:#ff3b47;padding:4px 18px 0;border:6px double #ff3b47;border-radius:12px;transform:rotate(-9deg);
+ background:rgba(30,4,8,.55);text-shadow:0 0 18px rgba(255,59,71,.7);box-shadow:0 0 26px rgba(255,59,71,.55),inset 0 0 18px rgba(255,59,71,.35);
+ animation:e_slam 2s linear infinite;line-height:1.15}
+.estamp small{position:absolute;left:0;right:0;bottom:-34px;text-align:center;font-family:Inter,sans-serif;font-size:15px;font-weight:900;
+ letter-spacing:3px;color:#ffb3b6;text-shadow:none}
+.shk{animation:e_shake 2s linear infinite}
+.eg{display:grid;grid-template-columns:330px minmax(0,1fr) minmax(0,1.08fr);gap:14px;margin-top:14px}
+.ep{position:relative;border-radius:16px;padding:13px 16px;background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.08)}
+.ep .k{font-size:17px;font-weight:900;letter-spacing:2px;color:#c3cad8}
+.ep.sl{background:linear-gradient(160deg,rgba(245,185,66,.26),rgba(120,70,10,.18) 55%,rgba(255,255,255,.04));
+ box-shadow:inset 0 0 0 2px rgba(245,185,66,.75),0 0 28px rgba(245,185,66,.25);animation:e_halo 1s ease-in-out infinite;text-align:center;
+ display:flex;flex-direction:column;align-items:center;justify-content:center}
+.ep.sl .k{color:#ffd166}
+.ep.sl .pj{font-size:20px;font-weight:900;letter-spacing:5px;color:#ffe3a3;margin-top:6px}
+.big1{display:inline-block;font-size:128px;line-height:1;margin-top:2px;
+ background:linear-gradient(100deg,#f0a830 0%,#ffd166 25%,#fffbe8 40%,#ffd166 55%,#f0a830 80%,#f0a830 100%);
+ background-size:300px 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
+ animation:e_shine 1s linear infinite;filter:drop-shadow(0 0 18px rgba(255,190,70,.6))}
+.ep.sl .if{font-size:18px;font-weight:800;color:#f3e6c6;margin-top:4px}
+.ep.sl .also{display:inline-block;margin-top:10px;font-size:18px;font-weight:900;color:#1b1305;background:linear-gradient(90deg,#ffd166,#ffb347);
+ border-radius:8px;padding:5px 11px}
+.tw{position:absolute;font-size:26px;color:#fff3c4;text-shadow:0 0 12px #ffd166}
+.tw.a{left:30px;top:78px;animation:e_tw1 1s linear infinite}.tw.b{right:34px;top:96px;animation:e_tw2 1s linear infinite}
+.tw.c{left:58px;top:40px;font-size:18px;animation:e_tw3 1s linear infinite}
+.pyr{margin-top:9px}
+.pyr .y{font-size:17px;font-weight:900;letter-spacing:1.5px;color:#9aa3b5;margin-bottom:5px}
+.pyr .y b{color:#fff;font-size:21px;margin-right:8px;letter-spacing:.5px}
+.chs{display:flex;flex-wrap:wrap;gap:6px}
+.pc2{font-size:18px;font-weight:900;border-radius:8px;padding:4px 9px;white-space:nowrap;background:rgba(255,255,255,.1);color:#e6e9ef}
+.pc2 em{font-style:normal;font-weight:700;opacity:.8;font-size:15px;margin-left:4px}
+.pc2.r1{background:linear-gradient(90deg,#ffd166,#ffb347);color:#1b1305;box-shadow:0 0 14px rgba(255,190,70,.45)}
+.pc2.r2{background:linear-gradient(90deg,#e6e9ef,#aab3c5);color:#151a26}
+.pc2.r3{background:linear-gradient(90deg,#d49a6a,#a8693f);color:#1d1006}
+.pc2.gone{background:rgba(255,80,90,.12);color:#ff9a9e;box-shadow:inset 0 0 0 1.5px rgba(255,120,128,.55)}
+.ycl{display:flex;flex-direction:column;gap:5px;margin-top:8px}
+.yc{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:8px;align-items:center;background:rgba(255,255,255,.06);border-radius:9px;padding:4px 10px}
+.yc .ps{font-size:15px;font-weight:900;border-radius:6px;padding:2px 0;text-align:center;color:#0b0e18}
+.yc .ps.QB{background:#ff7a8a}.yc .ps.RB{background:#4be3a4}.yc .ps.WR{background:#5cc8ff}.yc .ps.TE{background:#ffb35c}
+.yc b{font-size:19px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.yc b small{font-size:15px;color:#aab3c5;font-weight:800;margin-left:6px}
+.yc .pt{font-size:18px;font-weight:900;color:#ffe3a3;font-variant-numeric:tabular-nums}
+.yc.none{display:block;font-size:17px;color:#aab3c5}
+.agr{font-size:18px;font-weight:800;color:#dbe0ea;margin-top:8px}.agr b{color:#7ee2a8}
+.vd2{font-size:18px;color:#fff;font-weight:800;margin-top:6px;line-height:1.3}
+.cw{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;margin-top:14px;padding:12px 18px;border-radius:14px;
+ background:linear-gradient(90deg,rgba(91,123,213,.28),rgba(255,255,255,.04));box-shadow:inset 4px 0 0 #8fb0ff}
+.cw .k{font-size:26px;line-height:1.05;color:#cfe0ff;text-align:center}
+.cw .k small{display:block;font-family:Inter,sans-serif;font-size:13px;font-weight:900;letter-spacing:2px;color:#9fb6ef}
+.cw .t{font-size:19px;color:#e6e9ef;line-height:1.38}.cw .t b{color:#fff}
+.ef{display:flex;justify-content:space-between;margin-top:10px;font-size:15px;font-weight:700;color:#8b95a8;letter-spacing:.4px}
+@keyframes e_slam{0%,60%{transform:rotate(-9deg) scale(1);opacity:1}
+ 64%{transform:rotate(-14deg) scale(2.3);opacity:0}70%{transform:rotate(-14deg) scale(2.3);opacity:0}
+ 76%{transform:rotate(-8deg) scale(.9);opacity:1}80%{transform:rotate(-10deg) scale(1.07);opacity:1}
+ 85%,100%{transform:rotate(-9deg) scale(1);opacity:1}}
+@keyframes e_flash{0%,75%{opacity:0}77%{opacity:1}92%,100%{opacity:0}}
+@keyframes e_shake{0%,75%,90%,100%{transform:translate(0,0)}77%{transform:translate(-7px,4px)}79%{transform:translate(6px,-3px)}
+ 82%{transform:translate(-4px,2px)}85%{transform:translate(2px,-1px)}}
+@keyframes e_shine{from{background-position:0 0}to{background-position:300px 0}}
+@keyframes e_halo{0%,100%{box-shadow:inset 0 0 0 2px rgba(245,185,66,.75),0 0 22px rgba(245,185,66,.22)}
+ 50%{box-shadow:inset 0 0 0 2px rgba(255,214,120,1),0 0 46px rgba(245,185,66,.6)}}
+@keyframes e_tw1{0%,100%{opacity:1;transform:scale(1.1) rotate(0)}50%{opacity:.15;transform:scale(.5) rotate(45deg)}}
+@keyframes e_tw2{0%,100%{opacity:.15;transform:scale(.5) rotate(0)}50%{opacity:1;transform:scale(1.15) rotate(45deg)}}
+@keyframes e_tw3{0%,100%{opacity:.6;transform:scale(.8)}25%{opacity:1;transform:scale(1.2)}75%{opacity:.1;transform:scale(.4)}}
+"""
+ELIM_STILL = "<style>*,*::before,*::after{animation:none!important}</style>"
+ELIM_FONT = "<link href='https://fonts.googleapis.com/css2?family=Anton&display=swap' rel='stylesheet'>"
+ELIM_LINES = [
+    "💐 {tag} — officially eliminated. The {season} dream is over… but the {nxt} rebuild starts NOW 🔨",
+    "🕯️ Pour one out for {tag}. The {season} playoffs are gone, but the draft capital is loaded. {nxt} is coming 📈",
+    "😔➡️😤 {tag} has been mathematically eliminated. Condolences, and congrats on the head start for the {nxt} draft 🎯",
+    "🥀 It's over for {season}, {tag}. Chin up: your war room opens early this year 🧠",
+]
+_ELIM_CHECK_EVERY = 1800
+_ELIM_GAP = 900
+
+
+def _elim_cfg(sport):
+    return (CONFIG.get(sport) or {}).get("elim_posts") or {}
+
+
+def _elim_age(p):
+    try:
+        bd = p.get("birth_date")
+        if bd:
+            y, m, d = (int(x) for x in bd[:10].split("-"))
+            return (datetime.now(UK).date() - datetime(y, m, d).date()).days / 365.25
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return float(p.get("age")) if p.get("age") is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _elim_tag(sport, manager):
+    uid = str((_elim_cfg(sport).get("discord_users") or {}).get(manager) or "").strip()
+    return f"<@{uid}>" if uid.isdigit() else f"**{manager}**"
+
+
+def _elim_due(ts, hour):
+    """Next calendar day at hour:00 UK after ts."""
+    d = datetime.fromtimestamp(ts, UK).date() + timedelta(days=1)
+    return datetime(d.year, d.month, d.day, int(hour), 0, tzinfo=UK).timestamp()
+
+
+def elim_data(sport, rid, settings=None):
+    """Everything the eliminated card needs for roster rid (live Sleeper data)."""
+    lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+    settings = settings or league_settings(sport)
+    s = settings.get("settings") or {}
+    po = int(s.get("playoff_week_start") or 15)
+    week = completed_week(sport, settings)
+    reg = max(1, min(week, po - 1))
+    _, rec = season_history(sport, reg)
+    status = playoff_status(settings, rec, reg)
+    people = _league_people(sport)
+    players = sleeper_players(sport)
+    rids = sorted(set(people) | set(rec))
+    wins = {r: (rec.get(r) or {}).get("w", 0) + 0.5 * (rec.get(r) or {}).get("t", 0) for r in rids}
+    asc = sorted(rids, key=lambda r: (wins[r], (rec.get(r) or {}).get("pf", 0.0)))   # worst first = 1.01
+    slot = {r: i + 1 for i, r in enumerate(asc)}
+    season = int(settings.get("season") or datetime.now(UK).year)
+    nxt = season + 1
+    rounds = int(s.get("draft_rounds") or 3)
+    try:
+        tp = fetch_url(f"{SLEEPER}/league/{lid}/traded_picks", tries=2) or []
+    except Exception as ex:  # noqa: BLE001
+        log(f"eliminated card: traded picks unavailable ({ex})")
+        tp = []
+    owner = {}
+    for t in tp:
+        try:
+            owner[(str(t["season"]), int(t["round"]), int(t["roster_id"]))] = int(t["owner_id"])
+        except Exception:  # noqa: BLE001
+            continue
+    picks = {}
+    for yr in (nxt, nxt + 1):
+        own, gone = [], []
+        for rd in range(1, rounds + 1):
+            for orig in rids:
+                o = owner.get((str(yr), rd, orig), orig)
+                if o == rid:
+                    own.append({"rd": rd, "orig": orig, "slot": slot.get(orig) if yr == nxt else None})
+                elif orig == rid:
+                    gone.append({"rd": rd, "to": o})
+        own.sort(key=lambda p: (p["rd"], p["orig"] != rid, p["slot"] or 99))
+        picks[yr] = {"own": own, "gone": gone}
+    pts = {}
+    for wk in range(1, max(week, 0) + 1):
+        try:
+            for m in fetch_url(f"{SLEEPER}/league/{lid}/matchups/{wk}", tries=2) or []:
+                for pid, v in (m.get("players_points") or {}).items():
+                    pts[pid] = pts.get(pid, 0.0) + float(v or 0)
+        except Exception:  # noqa: BLE001
+            continue
+    avg_age = {}
+    for r, pe in people.items():
+        ages = [a for a in (_elim_age(players.get(pid) or {}) for pid in pe["players"]
+                            if (players.get(pid) or {}).get("position") in ELIM_SKILL) if a]
+        if ages:
+            avg_age[r] = sum(ages) / len(ages)
+    age_rank = {r: i + 1 for i, r in enumerate(sorted(avg_age, key=lambda r: avg_age[r]))}
+    me = people.get(rid) or {}
+    young = []
+    for pid in me.get("players") or []:
+        p = players.get(pid) or {}
+        a = _elim_age(p)
+        if p.get("position") in ELIM_SKILL and a is not None and a < 26:          # 25 or younger
+            young.append({"pid": pid, "name": p.get("full_name") or pid, "pos": p["position"], "age": int(a),
+                          "pts": round(pts.get(pid, 0.0), 1)})
+    young.sort(key=lambda x: -x["pts"])
+    r0 = rec.get(rid) or {}
+    return {"sport": sport, "rid": rid, "season": season, "nxt": nxt, "week": reg, "rounds": rounds,
+            "manager": me.get("manager", "?"), "avatar": me.get("avatar"), "team_name": me.get("team_name") or "",
+            "w": int(r0.get("w", me.get("w", 0))), "l": int(r0.get("l", me.get("l", 0))), "t": int(r0.get("t", 0)),
+            "pf": float(r0.get("pf", me.get("pf", 0.0))), "place": len(rids) - asc.index(rid) if rid in asc else None,
+            "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "avg_age": avg_age.get(rid),
+            "age_rank": age_rank.get(rid), "names": {r: people[r]["manager"] for r in people},
+            "status": (status.get(rid) or {}).get("status")}
+
+
+def _elim_verdict(d):
+    firsts = sum(1 for p in d["picks"][d["nxt"]]["own"] if p["rd"] == 1)
+    total = len(d["picks"][d["nxt"]]["own"])
+    ar, n = d.get("age_rank"), d["n_teams"]
+    star = d["young"][0] if d["young"] else None
+    bits = []
+    if firsts >= 2:
+        bits.append(f"{firsts} firsts in {d['nxt']}")
+    elif total >= d["rounds"] + 1:
+        bits.append(f"{total} picks in {d['nxt']}")
+    if ar and ar <= 4:
+        bits.append("youth on your side")
+    if star and star["age"] <= 24:
+        bits.append(f"{short_name(star['name'])} ({star['age']}) to build around")
+    if len(bits) >= 2:
+        return f"{', '.join(bits[:-1])} and {bits[-1]}. Down this year, dangerous next year."
+    if bits:
+        return f"{bits[0][:1].upper()}{bits[0][1:]}. The rebuild has a real head start."
+    return "Reset, reload, return. Every dynasty title starts with a season like this."
+
+
+def _pick_txt(rd, slot):
+    return f"{rd}.{slot:02d}" if slot else f"R{rd}"
+
+
+def elim_html(d):
+    import html as H
+    sport = d["sport"]
+    league = CONFIG[sport].get("league_name", "League")
+    nxt, season = d["nxt"], d["season"]
+    names = d["names"]
+    nm = d["manager"]
+    nmc = "nm2" + (" l2" if len(nm) > 17 else (" l1" if len(nm) > 13 else ""))
+    av = (f"<img class='av' src='https://sleepercdn.com/avatars/{H.escape(d['avatar'])}'>" if d.get("avatar")
+          else f"<div class='av'>{H.escape(nm[:1].upper())}</div>")
+    rec_txt = f"{d['w']}-{d['l']}" + (f"-{d['t']}" if d["t"] else "")
+    place = f" · <i>{_ord(d['place'])} of {d['n_teams']}</i>" if d.get("place") else ""
+    team = f"{H.escape(d['team_name'])} · " if d["team_name"] else ""
+    hero = (f"<div class='eh shk'>{av}<div style='min-width:0'>"
+            f"<div class='kk'>💐 CONDOLENCES</div><div class='{nmc} disp'>{H.escape(nm)}</div>"
+            f"<div class='sb'>{team}<b>{rec_txt}</b> · <b>{d['pf']:,.1f}</b> PF{place}</div>"
+            f"<div class='cd'>The {season} run ends here. Heads up though: the <b>{nxt} draft</b> is about to be very kind to you.</div>"
+            f"</div><div class='stw'><div class='fl'></div><div class='estamp disp'>ELIMINATED"
+            f"<small>OFFICIALLY · WEEK {d['week']}</small></div></div></div>")
+    own_next = d["picks"][nxt]["own"]
+    mine = next((p for p in own_next if p["orig"] == d["rid"]), None)
+    best = min(own_next, key=lambda p: (p["rd"], p["slot"] or 99)) if own_next else None
+    lead = best or {"rd": 1, "slot": d["slot"].get(d["rid"]), "orig": d["rid"]}
+    extra = [p for p in own_next if p["rd"] == 1 and p is not lead]
+    also = ""
+    if extra:
+        e = min(extra, key=lambda p: p["slot"] or 99)
+        also = f"<div class='also'>+ {_pick_txt(1, e['slot'])} via {H.escape(names.get(e['orig'], '?'))}</div>"
+    elif not mine:
+        also = f"<div class='also'>own 1st: {H.escape(names.get(d['picks'][nxt]['gone'][0]['to'], '?'))}'s</div>" \
+            if d["picks"][nxt]["gone"] else ""
+    via = "" if lead["orig"] == d["rid"] else f" via {H.escape(names.get(lead['orig'], '?'))}"
+    silver = (f"<div class='ep sl'><span class='tw a'>✦</span><span class='tw b'>✦</span><span class='tw c'>✦</span>"
+              f"<div class='k'>✨ SILVER LINING</div><div class='pj'>PROJECTED</div>"
+              f"<div class='big1 disp'>{_pick_txt(lead['rd'], lead['slot'])}</div>"
+              f"<div class='if'>{nxt} rookie draft{via} · if the standings hold</div>{also}</div>")
+    rows = []
+    for yr in (nxt, nxt + 1):
+        own, gone = d["picks"][yr]["own"], d["picks"][yr]["gone"]
+        chips = []
+        for p in own:
+            lab = _pick_txt(p["rd"], p["slot"]) if yr == nxt else f"R{p['rd']}"
+            src = "own" if p["orig"] == d["rid"] else f"via {H.escape(short_name(names.get(p['orig'], '?'))[:12])}"
+            chips.append(f"<span class='pc2 r{p['rd']}'>{lab}<em>{src}</em></span>")
+        for g in gone:
+            chips.append(f"<span class='pc2 gone'>R{g['rd']}<em>→ {H.escape(names.get(g['to'], '?')[:12])}</em></span>")
+        firsts = sum(1 for p in own if p["rd"] == 1)
+        rows.append(f"<div class='pyr'><div class='y'><b>{yr}</b>{len(own)} PICKS · {firsts} FIRST{'S' if firsts != 1 else ''}</div>"
+                    f"<div class='chs'>{''.join(chips) or '<span class=pc2>none</span>'}</div></div>")
+    picks = f"<div class='ep'><div class='k'>🎟️ FUTURE PICKS</div>{''.join(rows)}</div>"
+    yc = "".join(f"<div class='yc'><span class='ps {p['pos']}'>{p['pos']}</span><b>{H.escape(p['name'])}<small>{p['age']}</small></b>"
+                 f"<span class='pt'>{p['pts']:.0f}</span></div>" for p in d["young"][:4]) \
+        or "<div class='yc none'>No 25-and-under starters yet: the draft fixes that.</div>"
+    agr = (f"<div class='agr'>Avg age <b>{d['avg_age']:.1f}</b> · "
+           + (f"<b>youngest</b> of {d['n_teams']}" if d["age_rank"] == 1 else f"{_ord(d['age_rank'])} youngest of {d['n_teams']}")
+           + "</div>" if d.get("avg_age") and d.get("age_rank") else "")
+    outlook = (f"<div class='ep'><div class='k'>🌱 YOUNG CORE <span style='color:#7d879b;letter-spacing:.5px;font-size:14px'>"
+               f"25 &amp; UNDER · PTS</span></div><div class='ycl'>{yc}</div>{agr}"
+               f"<div class='vd2'>{H.escape(_elim_verdict(d))}</div></div>")
+    cw_txt = (_elim_cfg(sport).get("class_watch") or "").strip()
+    cw = (f"<div class='cw'><div class='k disp'>{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small></div>"
+          f"<div class='t'>{_md_inline(cw_txt)}</div></div>") if cw_txt else ""
+    foot = (f"<div class='ef'><span>Projection: standings order (wins, then points for) — worst record picks first</span>"
+            f"<span>Donald · the war room never closes</span></div>")
+    body = (_rd_top(sport, f"{league} · {season}", f"{nxt} DRAFT OUTLOOK") + hero
+            + f"<div class='eg'>{silver}{picks}{outlook}</div>" + cw + foot)
+    html_text = _card("--a:#c8102e;--h:#f5b942", body, extra_css=ELIM_CSS, width=1100)
+    return html_text.replace("</head>", ELIM_FONT + "</head>", 1)
+
+
+def elim_content(d):
+    import zlib
+    i = zlib.crc32(f"{d['sport']}-{d['season']}-{d['rid']}".encode()) % len(ELIM_LINES)
+    line = ELIM_LINES[i].format(tag=_elim_tag(d["sport"], d["manager"]), season=d["season"], nxt=d["nxt"])
+    own = d["picks"][d["nxt"]]["own"]
+    best = min(own, key=lambda p: (p["rd"], p["slot"] or 99)) if own else None
+    if best and best["slot"]:
+        line += f"\n✨ Silver lining: projected **{_pick_txt(best['rd'], best['slot'])}** in the {d['nxt']} rookie draft if the standings hold."
+    return line
+
+
+def post_elim(sport, rid, settings=None):
+    d = elim_data(sport, rid, settings)
+    html_text = elim_html(d)
+    hook = NFL_HOOK if sport == "nfl" else NBA_HOOK
+    content = elim_content(d)
+    gif = None
+    try:
+        gif = _render_anim_tall(html_text)                # the card's own layout (no in-game resizing passes)
+    except Exception as ex:  # noqa: BLE001
+        log(f"eliminated animation failed: {ex}")
+    if gif:
+        return discord(hook, [], "elim.gif", content=content, files={"elim.gif": gif}) is True
+    png = _render_card_tall(html_text.replace("</head>", ELIM_STILL + "</head>", 1))
+    if not png:
+        return False
+    return discord(hook, [], "elim.png", content=content, files={"elim.png": png}) is True
+
+
+def maybe_elim_posts(st):
+    if SILENT:
+        return
+    first = "elim" not in st
+    now = time.time()
+    meta = st.setdefault("elim_meta", {})
+    for sport in ("nfl", "nba"):
+        cfg = _elim_cfg(sport)
+        if not cfg.get("enabled") or not str(CONFIG[sport].get("sleeper_league_id") or "").strip():
+            continue
+        try:
+            checked = meta.setdefault("checked", {})
+            if now - float(checked.get(sport) or 0) >= _ELIM_CHECK_EVERY:
+                settings = league_settings(sport)
+                s = settings.get("settings") or {}
+                po = int(s.get("playoff_week_start") or 15)
+                week = completed_week(sport, settings)
+                checked[sport] = now
+                if week >= 1:
+                    reg = min(week, po - 1)
+                    _, rec = season_history(sport, reg)
+                    if rec:
+                        status = playoff_status(settings, rec, reg)
+                        store = st.setdefault("elim", {}).setdefault(f"{sport}-{settings.get('season')}", {})
+                        for r, v in status.items():
+                            if v.get("status") == "out" and str(r) not in store:
+                                store[str(r)] = {"seen": now, "due": now if first else _elim_due(now, cfg.get("hour_uk", 12)),
+                                                 "posted": None}
+                                log(f"{sport} eliminated: roster {r}, post due "
+                                    f"{datetime.fromtimestamp(store[str(r)]['due'], UK):%a %d %b %H:%M} UK")
+        except Exception as ex:  # noqa: BLE001
+            log(f"{sport} eliminated check error: {ex}")
+    # post: at most one per check, never bunched
+    if now - float(meta.get("last_post") or 0) < _ELIM_GAP:
+        return
+    due = []
+    for key, store in (st.get("elim") or {}).items():
+        sport = key.split("-")[0]
+        if not _elim_cfg(sport).get("enabled"):
+            continue
+        for r, e in store.items():
+            if not e.get("posted") and float(e.get("due") or 0) <= now and float(e.get("next_try") or 0) <= now:
+                due.append((float(e["due"]), key, sport, r, e))
+    if not due:
+        return
+    _, key, sport, r, e = min(due)
+    try:
+        ok = post_elim(sport, int(r))
+    except Exception as ex:  # noqa: BLE001
+        log(f"{sport} eliminated post error: {ex}")
+        ok = False
+    if ok:
+        e["posted"] = now
+        meta["last_post"] = now
+        log(f"{sport} eliminated post sent for roster {r}")
+    else:
+        e["tries"] = int(e.get("tries") or 0) + 1
+        e["next_try"] = now + 600                         # paused / render or Discord trouble: try again in 10 min
+
+
+_maybe_daily_race_elim = maybe_daily_race
+
+
+def maybe_daily_race(st):
+    try:
+        return _maybe_daily_race_elim(st)
+    finally:
+        try:
+            maybe_elim_posts(st)
+        except Exception as ex:  # noqa: BLE001
+            log(f"eliminated posts error: {ex}")
 
 
 if __name__ == "__main__":
