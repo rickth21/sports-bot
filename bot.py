@@ -14144,8 +14144,8 @@ def maybe_daily_race(st):
 #   showed its text at ~4-5px in Discord. Now each update is 1 + ceil(matchups / 2) cards, 1200px wide and short
 #   enough that Discord shows each one full-size: (1) the biggest swing, the games, the scoring plays and the
 #   swings; (2..) two matchups per card as Sleeper's lineup table (player · slot · player, one row per slot).
-#   Rick: "put the most important matchup for the playoffs at the bottom and the least important at the top":
-#   matchups go in order of how much the result moves both managers' playoff odds (|win - lose|), smallest first.
+#   Rick (later the same night): "order it by the closest game at the bottom": matchups go from the most one-sided
+#   win chance to the closest (nearest 50/50) last. Position slots are Sleeper's calm tinted pills.
 #   Each card is its own message (several images in one message shrink to a grid). Any failure -> the old card.
 
 SLP_CSS = """
@@ -14166,7 +14166,7 @@ body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;colo
 .av{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-size:20px;font-weight:900;color:#151b28;flex:none}
 .tn{min-width:0}
 .tn b{display:block;font-size:20px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tn small{display:block;font-size:15px;font-weight:600;color:#8e98ab;white-space:nowrap}
+.tn small{display:block;font-size:15px;font-weight:600;color:#8e98ab;white-space:nowrap;line-height:1.3}
 .tn small .u{color:#3ddc97}.tn small .d{color:#ff7b83}
 .sc{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:2px 16px 12px;font-variant-numeric:tabular-nums}
 .sc>span{font-size:38px;font-weight:900;line-height:1}.sc>span.lo{color:#6d778b}
@@ -14175,18 +14175,18 @@ body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;colo
 .sc .wpm b{color:#f2f4f8}.sc .wpm b.lo{color:#6d778b}
 .bar{height:6px;border-radius:3px;background:#2c3548;overflow:hidden;display:flex}
 .bar i{background:#3ddc97}.bar em{background:#2c3548}
-.ln{border-top:1px solid #273044}
-.row{display:grid;grid-template-columns:minmax(0,1fr) 58px minmax(0,1fr);align-items:center;height:33px;padding:0 14px}
-.row+.row{border-top:1px solid #222b3d}
+.ln{border-top:1px solid rgba(255,255,255,.06);padding:4px 0 6px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(0,1fr);gap:4px;align-items:center;height:34px;padding:0 14px}
+.row+.row{border-top:1px solid rgba(255,255,255,.045)}
 .pc{display:flex;align-items:center;gap:8px;min-width:0}
 .pc.r{flex-direction:row-reverse}
-.pc span{font-size:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#dde2ea}
+.pc span{font-size:18px;font-weight:600;letter-spacing:-.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#dde2ea}
 .pc b{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;margin-left:auto}
 .pc.r b{margin-left:0;margin-right:auto}
 .pc.hi b{color:#3ddc97}
-.pc.no span,.pc.no b{color:#5f697d;font-weight:600}
+.pc.no span,.pc.no b{color:#566074;font-weight:600}
 .pc .on{width:7px;height:7px;border-radius:50%;background:#3ddc97;flex:none}
-.sl{text-align:center;font-size:13px;font-weight:900;letter-spacing:.6px}
+.sl{justify-self:center;width:50px;text-align:center;font-size:12.5px;font-weight:800;letter-spacing:.4px;border-radius:7px;padding:3px 0}
 .ft{display:flex;gap:18px;justify-content:center;margin-top:12px;font-size:14px;font-weight:600;color:#6d778b}
 .ft i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3ddc97;margin-right:6px;vertical-align:1px}
 .hl{margin-top:12px;background:#1d2535;border-radius:16px;padding:14px 18px;display:flex;align-items:center;gap:16px}
@@ -14214,8 +14214,15 @@ body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;colo
 .mv .r2{display:flex;justify-content:space-between;font-size:17px;font-weight:600;padding:7px 16px;border-top:1px solid #222b3d;color:#dde2ea}
 .mv .r2 b{font-weight:800}.mv .u{color:#3ddc97}.mv .d{color:#ff7b83}
 """
-SLP_SLOT = {"QB": "#ff6b85", "RB": "#2fd6a8", "WR": "#57a8ff", "TE": "#ffab45", "K": "#c39bff", "DEF": "#9aa5b8",
-            "FLEX": "#c9d1df", "SUPER_FLEX": "#ff9ecf", "REC_FLEX": "#9fd0ff", "WRRB_FLEX": "#9fe3cf", "IDP_FLEX": "#c9d1df"}
+SLP_SLOT = {"QB": "#ff7aa2", "RB": "#5ee0cc", "WR": "#6fc8f5", "TE": "#ffbe7a", "K": "#c99bff", "DEF": "#c9917e",
+            "FLEX": "#b9c3d3", "SUPER_FLEX": "#ff9ecf", "REC_FLEX": "#9fd0ff", "WRRB_FLEX": "#9fe3cf", "IDP_FLEX": "#b9c3d3"}
+
+
+def _slp_pill(slot):
+    """Sleeper's calm position pill: the position colour as text on a faint tint of itself."""
+    c = SLP_SLOT.get(slot, "#b9c3d3").lstrip("#")
+    r, g, b = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    return f"color:#{c};background:rgba({r},{g},{b},.14)"
 SLP_SLOT_LABEL = {"SUPER_FLEX": "SFLEX", "REC_FLEX": "FLEX", "WRRB_FLEX": "FLEX", "IDP_FLEX": "IDP"}
 SLP_AV = ["#e8505b", "#3fa7ff", "#2fd6a8", "#ffa63d", "#b48cff", "#ff7ac6", "#5fd1e6", "#c3e65f", "#f0c419", "#8f9bff",
           "#ff8f5e", "#4be38e"]
@@ -14266,15 +14273,17 @@ def _slp_importance(o):
 
 def _slp_note(o, base_o):
     left = len(o.get("left") or [])
-    lp = f"{left} to play" if left else "all played"
+    rc = o.get("rec") or {}
+    wl = (f"{int(rc.get('w') or 0)}-{int(rc.get('l') or 0)}" + (f"-{int(rc['t'])}" if rc.get("t") else "") + " · ") if rc else ""
+    lp = wl + (f"{left} to play" if left else "all played") + "<br>"
     if o["po"] < 0.5 and (o.get("po_w") or 0) < 0.5:
-        return f"{lp} · out of playoffs"
+        return f"{lp}out of playoffs"
     mv = ""
     if base_o:
         d = o["po"] - base_o["po"]
         if abs(d) >= 1:
             mv = f" <span class='{'u' if d > 0 else 'd'}'>{'▲' if d > 0 else '▼'}{abs(d):.0f}</span>"
-    return f"{lp} · playoffs {o['po']:.0f}%{mv}"
+    return f"{lp}playoffs {o['po']:.0f}%{mv}"
 
 
 def _slp_lineup(x, o, players, slots):
@@ -14319,7 +14328,7 @@ def _slp_matchup(live, ol, base, a, b, players, slots):
     ba = max([c[2] for c in la if c[1] and c[2] is not None] or [0])
     bb = max([c[2] for c in lb if c[1] and c[2] is not None] or [0])
     rows = "".join(
-        f"<div class='row'>{_slp_cell(x, False, ba)}<div class='sl' style='color:{SLP_SLOT.get(x[0], '#c9d1df')}'>"
+        f"<div class='row'>{_slp_cell(x, False, ba)}<div class='sl' style='{_slp_pill(x[0])}'>"
         f"{H.escape(SLP_SLOT_LABEL.get(x[0], x[0]))}</div>{_slp_cell(y, True, bb)}</div>" for x, y in zip(la, lb))
     ap, bp, wa = oa["cur"], ob["cur"], oa["win"]
     return (f"<div class='m'><div class='mh'>"
@@ -14385,11 +14394,11 @@ def nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev
     """The Sleeper-style cards for one Sunday-window update: [scores page, matchup pages...]."""
     players = sleeper_players("nfl")
     slots = _slp_slots()
-    pairs = sorted(live["pairs"], key=lambda p: _slp_importance(ol[p[0]]) + _slp_importance(ol[p[1]]))
+    pairs = sorted(live["pairs"], key=lambda p: -abs(ol[p[0]]["win"] - 50))   # Rick: closest game at the bottom
     pages = [_slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta)]
     chunks = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
     for i, ch in enumerate(chunks):
-        sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · BIGGEST PLAYOFF GAMES LAST" if i == 0 and len(chunks) > 1 else "")
+        sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · CLOSEST GAMES LAST" if i == 0 and len(chunks) > 1 else "")
         body = (_slp_top(live["week"], sub, stamp)
                 + f"<div class='two{' one' if len(ch) == 1 else ''}'>{''.join(_slp_matchup(live, ol, base, a, b, players, slots) for a, b in ch)}</div>"
                 + "<div class='ft'><span><i></i>playing now</span><span>– not started</span><span>% = win chance</span></div>")
