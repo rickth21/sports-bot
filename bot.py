@@ -14324,7 +14324,7 @@ def _slp_matchup(live, ol, base, a, b, players, slots, pr=None):
     A, B = live["rosters"][a], live["rosters"][b]
     oa, ob = ol[a], ol[b]
     pr = pr or {}
-    (pfa, pja), (pfb, pjb) = pr.get(a, (oa["cur"], {})), pr.get(b, (ob["cur"], {}))
+    (pfa, pja, va), (pfb, pjb, vb) = pr.get(a, (oa["cur"], {}, None)), pr.get(b, (ob["cur"], {}, None))
     la, lb = _slp_lineup(A, oa, players, slots, pja), _slp_lineup(B, ob, players, slots, pjb)
     while len(lb) < len(la):
         lb.append(("FLEX", None, 0.0, False, None))
@@ -14336,6 +14336,8 @@ def _slp_matchup(live, ol, base, a, b, players, slots, pr=None):
         f"<div class='row'>{_slp_cell(x, False, ba)}<div class='sl' style='{_slp_pill(x[0])}'>"
         f"{H.escape(SLP_SLOT_LABEL.get(x[0], x[0]))}</div>{_slp_cell(y, True, bb)}</div>" for x, y in zip(la, lb))
     ap, bp, wa = oa["cur"], ob["cur"], oa["win"]
+    if va is not None and vb is not None:     # Rick: "win chance ... that's how it's judged" = from the projected finals (weekly board's rule)
+        wa = _wb_win({"proj": pfa, "var": va}, {"proj": pfb, "var": vb})
     return (f"<div class='m'><div class='mh'>"
             f"<div class='tm'>{_slp_av(A['manager'])}<div class='tn'><b>{H.escape(A['manager'])}</b><small>{_slp_note(oa, (base or {}).get(a))}</small></div></div>"
             f"<div class='tm r'>{_slp_av(B['manager'])}<div class='tn'><b>{H.escape(B['manager'])}</b><small>{_slp_note(ob, (base or {}).get(b))}</small></div></div></div>"
@@ -14407,13 +14409,14 @@ def _slp_projected(live, ol, events):
             gofteam[sl_team(t["team"]["abbreviation"])] = e
     out = {}
     for rid in ol:
-        tot, per = float(ol[rid]["cur"]), {}
+        per, items = {}, []
         for p in ol[rid].get("left") or []:
             pj = max(0.0, float(proj.get(str(p)) or 0))
             e = gofteam.get((players.get(p) or {}).get("team"))
-            tot += pj * ((1 - game_elapsed(e)) if e is not None else 1.0)
+            items.append((pj, (1 - game_elapsed(e)) if e is not None else 1.0))
             per[p] = pj
-        out[rid] = (tot, per)
+        sd = _wb_side("nfl", float(ol[rid]["cur"]), items, len(items), 0)
+        out[rid] = (sd["proj"], per, sd["var"])        # (projected final, per-player projections, spread)
     return out
 
 
