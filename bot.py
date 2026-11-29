@@ -2426,9 +2426,50 @@ V2_CSS = """
 """
 
 
+SCORES_CSS = """
+.mrw .ps3{display:flex;flex-wrap:wrap;gap:4px 5px;margin-top:6px}.mrw .mg.r .ps3{justify-content:flex-end}
+.mrw .ps3 span{display:inline-flex;align-items:baseline;gap:6px;padding:3px 8px;border-radius:7px;font-size:15px;
+  font-weight:700;background:rgba(255,255,255,.09);color:#e8ecf4;white-space:nowrap}
+.mrw .ps3 span i{font-style:normal}
+.mrw .ps3 span b{font-size:16px;font-weight:900;font-variant-numeric:tabular-nums;color:#fff}
+.mrw .ps3 span.top{background:linear-gradient(90deg,#f4c542,#e0a106);color:#1d1600}.mrw .ps3 span.top b{color:#1d1600}
+.mrw .ps3 span.low{background:rgba(255,99,99,.24);color:#ffd0d0}.mrw .ps3 span.low b{color:#ffb0b0}
+.mrw .ps3 span.on{box-shadow:inset 3px 0 0 #4be38e}
+.mrw .ps3 span.tbd{background:transparent;border:1.5px dashed rgba(255,255,255,.26);color:#9aa3b5}.mrw .ps3 span.tbd b{color:#9aa3b5;font-weight:700}
+.mrw .sl3{font-size:13px;color:#aab3c5;margin-top:2px}.mrw .sl3 b{color:#fff}
+"""
+
+
+def _score_chips(x, o, players, right):
+    """Every starter with his points so far, highest first: top scorer gold, lowest red, playing now marked green,
+    not kicked off yet dashed at the end."""
+    import html as H
+    left = set(o.get("left") or [])
+    pp = x.get("pp") or {}
+    rows = []
+    for pid in x.get("starters") or []:
+        pl = players.get(pid) or {}
+        nm = pl.get("full_name") and short_name(pl["full_name"]) or f"{pl.get('last_name', pid)} D/ST"
+        pts = float(pp.get(pid) or 0)
+        rows.append((nm, pts, pid in left, pid in left and pts == 0))
+    started = sorted([r for r in rows if not r[3]], key=lambda r: -r[1])
+    todo = [r for r in rows if r[3]]
+    chips = []
+    for i, (nm, pts, playing, _) in enumerate(started):
+        cls = "top" if i == 0 and pts > 0 else "low" if i == len(started) - 1 and len(started) >= 2 and pts < started[0][1] else ""
+        cls += " on" if playing and cls != "top" else ""
+        chips.append(f"<span class='{cls.strip()}'><i>{H.escape(nm)}</i><b>{pts:.1f}</b></span>")
+    chips += [f"<span class='tbd'><i>{H.escape(nm)}</i><b>–</b></span>" for nm, *_ in todo]
+    n_left = sum(1 for r in rows if r[2])
+    sub = f"<div class='sl3'><b>{n_left}</b> still to play</div>" if n_left else "<div class='sl3'>all played</div>"
+    return f"{sub}<div class='ps3'>{''.join(chips)}</div>", bool(n_left)
+
+
 def matchup_rows_html(live, ol, base=None, delta=None, players_label="playing", max_names=5, show_teams=None,
-                      proj=None):
-    """v2: one row per matchup, nothing clipped. delta = points gained since last update per roster."""
+                      proj=None, scores=False):
+    """v2: one row per matchup, nothing clipped. delta = points gained since last update per roster.
+    scores: every starter's points so far instead of the still-to-play names (Rick, 29 Nov: "we're more interested
+    in each teams players and their scores")."""
     import html as H
     players = sleeper_players("nfl")
     rows, hot = [], {}
@@ -2457,6 +2498,8 @@ def matchup_rows_html(live, ol, base=None, delta=None, players_label="playing", 
             else:
                 pl = f"<div class='pl none'>{'nobody left to play' if show_teams is None else 'nobody in this game'}</div>"
             hot[rid] = bool(names)
+            if scores and x.get("starters"):
+                pl, _ = _score_chips(x, o, players, right)
             mv = ""
             if base:
                 d = o["po"] - base[rid]["po"]
@@ -2564,7 +2607,7 @@ def nfl_live_update_html(stamp, title, events, state_at, scoring, live, ol, base
             f"<div class='sec'>EVERY SCORE IN THE LAST 30 MINUTES · FANTASY POINTS TO {H.escape(league.upper())}</div>"
             f"<div class='rows mu2' style='gap:6px!important;margin-top:6px'>{sc_html}</div>"
             f"<div class='sec'>MATCHUPS NOW</div><div class='rows mu2' style='margin-top:8px'>"
-            f"{matchup_rows_html(live, ol, base, delta, 'still to play')}</div>"
+            f"<style>{SCORES_CSS}</style>{matchup_rows_html(live, ol, base, delta, 'still to play', scores=True)}</div>"
             f"<div class='sw'><div class='col'><div class='ch'>WIN CHANCE SWINGS (LAST 30 MIN)</div>{sw}</div>"
             f"<div class='col'><div class='ch'>PLAYOFF ODDS MOVERS (LAST 30 MIN)</div>{pm}</div></div>")
     return _card("--a:#d9534f;--h:#5b7bd5", body, width=1560)
