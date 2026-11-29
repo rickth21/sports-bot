@@ -14169,7 +14169,10 @@ body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;colo
 .tn small{display:block;font-size:15px;font-weight:600;color:#8e98ab;white-space:nowrap;line-height:1.3}
 .tn small .u{color:#3ddc97}.tn small .d{color:#ff7b83}
 .sc{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:2px 16px 12px;font-variant-numeric:tabular-nums}
-.sc>span{font-size:38px;font-weight:900;line-height:1}.sc>span.lo{color:#6d778b}
+.sc .sv{display:flex;flex-direction:column}.sc .sv.r{align-items:flex-end}
+.sc .sv span{font-size:38px;font-weight:900;line-height:1}.sc .sv span.lo{color:#6d778b}
+.sc .sv small{font-size:15px;font-weight:700;color:#8e98ab;margin-top:4px}.sc .sv small b{color:#f2f4f8}.sc .sv small b.lo{color:#8e98ab}
+.pc b em{font-style:normal;font-weight:600;color:#6d778b}
 .sc .wpm{display:flex;flex-direction:column;gap:5px}
 .sc .wpm div:first-child{display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#8e98ab}
 .sc .wpm b{color:#f2f4f8}.sc .wpm b.lo{color:#6d778b}
@@ -14286,8 +14289,8 @@ def _slp_note(o, base_o):
     return f"{lp}playoffs {o['po']:.0f}%{mv}"
 
 
-def _slp_lineup(x, o, players, slots):
-    """[(slot, name or None, points or None (= not started), playing now)] in Sleeper's slot order."""
+def _slp_lineup(x, o, players, slots, pj=None):
+    """[(slot, name or None, points or None (= not started), playing now, projection)] in Sleeper's slot order."""
     raw = x.get("starters_raw") or x.get("starters") or []
     left = set(o.get("left") or [])
     pp = x.get("pp") or {}
@@ -14297,34 +14300,36 @@ def _slp_lineup(x, o, players, slots):
         slot = slots[i] if i < len(slots) else "FLEX"
         pid = raw[i] if i < len(raw) else None
         if not pid or pid == "0":
-            out.append((slot, None, 0.0, False))
+            out.append((slot, None, 0.0, False, None))
             continue
         pts = float(pp.get(pid) or 0)
         todo = pid in left and pts == 0
-        out.append((slot, _slp_name(pid, players), None if todo else pts, pid in left and not todo))
+        out.append((slot, _slp_name(pid, players), None if todo else pts, pid in left and not todo, (pj or {}).get(pid)))
     return out
 
 
 def _slp_cell(c, right, best):
     import html as H
-    slot, nm, pts, on = c
+    slot, nm, pts, on, pjv = c
     if nm is None:
         return f"<div class='pc no{' r' if right else ''}'><span>Empty</span><b>0.0</b></div>"
     cls = "no" if pts is None else ("hi" if best > 0 and pts == best else "")
     dot = "<i class='on'></i>" if on else ""
     return (f"<div class='pc {cls}{' r' if right else ''}'>{dot}<span>{H.escape(nm)}</span>"
-            f"<b>{'–' if pts is None else f'{pts:.1f}'}</b></div>")
+            f"<b>{('–' if pjv is None else f'<em>{pjv:.1f}</em>') if pts is None else f'{pts:.1f}'}</b></div>")
 
 
-def _slp_matchup(live, ol, base, a, b, players, slots):
+def _slp_matchup(live, ol, base, a, b, players, slots, pr=None):
     import html as H
     A, B = live["rosters"][a], live["rosters"][b]
     oa, ob = ol[a], ol[b]
-    la, lb = _slp_lineup(A, oa, players, slots), _slp_lineup(B, ob, players, slots)
+    pr = pr or {}
+    (pfa, pja), (pfb, pjb) = pr.get(a, (oa["cur"], {})), pr.get(b, (ob["cur"], {}))
+    la, lb = _slp_lineup(A, oa, players, slots, pja), _slp_lineup(B, ob, players, slots, pjb)
     while len(lb) < len(la):
-        lb.append(("FLEX", None, 0.0, False))
+        lb.append(("FLEX", None, 0.0, False, None))
     while len(la) < len(lb):
-        la.append(("FLEX", None, 0.0, False))
+        la.append(("FLEX", None, 0.0, False, None))
     ba = max([c[2] for c in la if c[1] and c[2] is not None] or [0])
     bb = max([c[2] for c in lb if c[1] and c[2] is not None] or [0])
     rows = "".join(
@@ -14334,9 +14339,9 @@ def _slp_matchup(live, ol, base, a, b, players, slots):
     return (f"<div class='m'><div class='mh'>"
             f"<div class='tm'>{_slp_av(A['manager'])}<div class='tn'><b>{H.escape(A['manager'])}</b><small>{_slp_note(oa, (base or {}).get(a))}</small></div></div>"
             f"<div class='tm r'>{_slp_av(B['manager'])}<div class='tn'><b>{H.escape(B['manager'])}</b><small>{_slp_note(ob, (base or {}).get(b))}</small></div></div></div>"
-            f"<div class='sc'><span class='{'' if ap >= bp else 'lo'}'>{ap:.1f}</span><div class='wpm'><div><b class='{'' if wa >= 50 else 'lo'}'>{wa:.0f}%</b>WIN CHANCE"
+            f"<div class='sc'><div class='sv'><span class='{'' if ap >= bp else 'lo'}'>{ap:.1f}</span><small>proj <b class='{'' if pfa >= pfb else 'lo'}'>{pfa:.1f}</b></small></div><div class='wpm'><div><b class='{'' if wa >= 50 else 'lo'}'>{wa:.0f}%</b>WIN CHANCE"
             f"<b class='{'' if wa < 50 else 'lo'}'>{100 - wa:.0f}%</b></div><div class='bar'><i style='width:{wa:.1f}%'></i><em style='width:{100 - wa:.1f}%'></em></div></div>"
-            f"<span class='{'' if bp > ap else 'lo'}'>{bp:.1f}</span></div>"
+            f"<div class='sv r'><span class='{'' if bp > ap else 'lo'}'>{bp:.1f}</span><small>proj <b class='{'' if pfb > pfa else 'lo'}'>{pfb:.1f}</b></small></div></div>"
             f"<div class='ln'>{rows}</div></div>")
 
 
@@ -14390,18 +14395,65 @@ def _slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta):
     return _slp_page(body)
 
 
+def _slp_projected(live, ol, events):
+    """{rid: (projected final, {pid: projection} for players still to play)}: points so far + Sleeper projections for
+    what's left (a player in a game now counts the share still to play), the same rule as the weekly board."""
+    week = live["week"]
+    proj = _wb_cached(("nflproj", week), 1800, lambda: _nfl_proj_fetch(week))
+    players = sleeper_players("nfl")
+    gofteam = {}
+    for e in events:
+        for t in teams_of(e):
+            gofteam[sl_team(t["team"]["abbreviation"])] = e
+    out = {}
+    for rid in ol:
+        tot, per = float(ol[rid]["cur"]), {}
+        for p in ol[rid].get("left") or []:
+            pj = max(0.0, float(proj.get(str(p)) or 0))
+            e = gofteam.get((players.get(p) or {}).get("team"))
+            tot += pj * ((1 - game_elapsed(e)) if e is not None else 1.0)
+            per[p] = pj
+        out[rid] = (tot, per)
+    return out
+
+
+def _slp_order(live, ol, pr):
+    """Rick, 29 Nov 2026 (standing rule): a finished matchup moves to the top, in the order they finish (one that
+    finishes tomorrow goes below today's); every matchup still going sits under them, the closest by projected
+    final at the bottom."""
+    st = _NFL_ST.get("st")
+    fin = st.setdefault("slp_fin", {}) if st is not None else {}
+    wk = str(live["week"])
+    for k in [k for k in fin if not k.startswith(wk + ":")]:
+        fin.pop(k, None)
+    now = int(time.time())
+
+    def key(p):
+        a, b = p
+        if not (ol[a].get("left") or ol[b].get("left")):
+            t = fin.setdefault(f"{wk}:{min(a, b)}-{max(a, b)}", now)
+            return (0, t, 0.0)
+        return (1, 0, -abs(pr.get(a, (ol[a]["cur"],))[0] - pr.get(b, (ol[b]["cur"],))[0]))
+    return sorted(live["pairs"], key=key)
+
+
 def nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev, delta):
     """The Sleeper-style cards for one Sunday-window update: [scores page, matchup pages...]."""
     players = sleeper_players("nfl")
     slots = _slp_slots()
-    pairs = sorted(live["pairs"], key=lambda p: -abs(ol[p[0]]["win"] - 50))   # Rick: closest game at the bottom
+    try:
+        pr = _slp_projected(live, ol, events)
+    except Exception as ex:  # noqa: BLE001
+        log(f"Sleeper-style cards: projections unavailable ({ex})")
+        pr = {}
+    pairs = _slp_order(live, ol, pr)
     pages = [_slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta)]
     chunks = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
     for i, ch in enumerate(chunks):
-        sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · CLOSEST GAMES LAST" if i == 0 and len(chunks) > 1 else "")
+        sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · FINISHED FIRST · CLOSEST LAST" if i == 0 and len(chunks) > 1 else "")
         body = (_slp_top(live["week"], sub, stamp)
-                + f"<div class='two{' one' if len(ch) == 1 else ''}'>{''.join(_slp_matchup(live, ol, base, a, b, players, slots) for a, b in ch)}</div>"
-                + "<div class='ft'><span><i></i>playing now</span><span>– not started</span><span>% = win chance</span></div>")
+                + f"<div class='two{' one' if len(ch) == 1 else ''}'>{''.join(_slp_matchup(live, ol, base, a, b, players, slots, pr) for a, b in ch)}</div>"
+                + "<div class='ft'><span><i></i>playing now</span><span>grey number = projected, not started</span><span>proj = projected final</span></div>")
         pages.append(_slp_page(body))
     return pages
 
