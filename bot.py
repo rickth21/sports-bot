@@ -4845,6 +4845,13 @@ def watchdog(st):
             g = st.get("nfl", {}).get(e["id"])
             if not g or not g.get("preview"):          # only games the prime-time posting handles
                 continue
+            # Sunday 18:00-24:00 UK games get FT + fantasy only, never live touchdown posts, so a "touchdown not
+            # posted" alarm for them is false (Rick, 29 Nov: "stop these coming through")
+            try:
+                if not is_prime(parse_time(e["date"])):
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
             name = e.get("shortName", e["id"])
             t = e["status"]["type"]
             if t.get("completed") and not g.get("final") and g.get("ft_seen") and now - g["ft_seen"] > 20 * 60:
