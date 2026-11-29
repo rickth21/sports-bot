@@ -14179,13 +14179,18 @@ body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;colo
 .bar{height:6px;border-radius:3px;background:#2c3548;overflow:hidden;display:flex}
 .bar i{background:#3ddc97}.bar em{background:#2c3548}
 .ln{border-top:1px solid rgba(255,255,255,.06);padding:4px 0 6px}
-.row{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(0,1fr);gap:4px;align-items:center;height:34px;padding:0 14px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(0,1fr);gap:4px;align-items:center;height:42px;padding:0 14px}
 .row+.row{border-top:1px solid rgba(255,255,255,.045)}
 .pc{display:flex;align-items:center;gap:8px;min-width:0}
 .pc.r{flex-direction:row-reverse}
 .pc span{font-size:18px;font-weight:600;letter-spacing:-.1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#dde2ea}
 .pc b{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;margin-left:auto}
 .pc.r b{margin-left:0;margin-right:auto}
+.pc .pv{display:flex;flex-direction:column;align-items:flex-end;margin-left:auto;line-height:1.05}
+.pc.r .pv{align-items:flex-start;margin-left:0;margin-right:auto}
+.pc .pv b{margin:0}
+.pc .pv small{font-size:12.5px;font-weight:600;color:#7d879b;white-space:nowrap;margin-top:2px}
+.pc .pv small i{font-style:normal;color:#b9c3d3;font-weight:700}
 .pc.hi b{color:#3ddc97}
 .pc.no span,.pc.no b{color:#566074;font-weight:600}
 .pc .on{width:7px;height:7px;border-radius:50%;background:#3ddc97;flex:none}
@@ -14309,14 +14314,19 @@ def _slp_lineup(x, o, players, slots, pj=None):
 
 
 def _slp_cell(c, right, best):
+    """Points big; under them, small: the pre-game projection, and while his game is on '→ the updated projection'."""
     import html as H
     slot, nm, pts, on, pjv = c
     if nm is None:
-        return f"<div class='pc no{' r' if right else ''}'><span>Empty</span><b>0.0</b></div>"
+        return f"<div class='pc no{' r' if right else ''}'><span>Empty</span><div class='pv'><b>0.0</b></div></div>"
     cls = "no" if pts is None else ("hi" if best > 0 and pts == best else "")
     dot = "<i class='on'></i>" if on else ""
+    pre, now_ = (pjv if isinstance(pjv, tuple) else (pjv, None)) if pjv is not None else (None, None)
+    sm = ""
+    if pre is not None:
+        sm = f"<small>proj {pre:.1f}{f' <i>→ {now_:.1f}</i>' if now_ is not None and on else ''}</small>"
     return (f"<div class='pc {cls}{' r' if right else ''}'>{dot}<span>{H.escape(nm)}</span>"
-            f"<b>{('–' if pjv is None else f'<em>{pjv:.1f}</em>') if pts is None else f'{pts:.1f}'}</b></div>")
+            f"<div class='pv'><b>{'–' if pts is None else f'{pts:.1f}'}</b>{sm}</div></div>")
 
 
 def _slp_matchup(live, ol, base, a, b, players, slots, pr=None):
@@ -14410,11 +14420,18 @@ def _slp_projected(live, ol, events):
     out = {}
     for rid in ol:
         per, items = {}, []
-        for p in ol[rid].get("left") or []:
+        x = live["rosters"].get(rid) or {}
+        left = set(ol[rid].get("left") or [])
+        for p in x.get("starters") or []:                 # Rick: each player's pre-game projection, and mid-game the updated one
+            pj = max(0.0, float(proj.get(str(p)) or 0))
+            per[p] = (pj, None)
+        for p in left:
             pj = max(0.0, float(proj.get(str(p)) or 0))
             e = gofteam.get((players.get(p) or {}).get("team"))
-            items.append((pj, (1 - game_elapsed(e)) if e is not None else 1.0))
-            per[p] = pj
+            f = (1 - game_elapsed(e)) if e is not None else 1.0
+            items.append((pj, f))
+            pts = float((x.get("pp") or {}).get(p) or 0)
+            per[p] = (pj, pts + pj * f if 0 < f < 1 else None)
         sd = _wb_side("nfl", float(ol[rid]["cur"]), items, len(items), 0)
         out[rid] = (sd["proj"], per, sd["var"])        # (projected final, per-player projections, spread)
     return out
@@ -14456,7 +14473,7 @@ def nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev
         sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · FINISHED FIRST · CLOSEST LAST" if i == 0 and len(chunks) > 1 else "")
         body = (_slp_top(live["week"], sub, stamp)
                 + f"<div class='two{' one' if len(ch) == 1 else ''}'>{''.join(_slp_matchup(live, ol, base, a, b, players, slots, pr) for a, b in ch)}</div>"
-                + "<div class='ft'><span><i></i>playing now</span><span>grey number = projected, not started</span><span>proj = projected final</span></div>")
+                + "<div class='ft'><span><i></i>playing now</span><span>small = pre-game projection → updated during the game</span><span>– = not started</span></div>")
         pages.append(_slp_page(body))
     return pages
 
