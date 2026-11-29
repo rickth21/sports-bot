@@ -1510,6 +1510,7 @@ def league_live(sport="nfl", week=None):
         if m.get("roster_id") in rmap:
             x = rmap[m["roster_id"]]
             x["starters"] = [p for p in (m.get("starters") or []) if p and p != "0"]
+            x["starters_raw"] = list(m.get("starters") or [])     # with empty slots ("0"), lined up with roster_positions
             x["players"] = m.get("players") or []
             x["pp"] = m.get("players_points") or {}
             x["points"] = float(m.get("points") or 0)
@@ -14136,6 +14137,304 @@ def maybe_daily_race(st):
             maybe_elim_posts(st)
         except Exception as ex:  # noqa: BLE001
             log(f"eliminated posts error: {ex}")
+
+
+# ------------------------------------------------ Sunday window live update, Sleeper style (29 Nov 2026)
+#   Rick: "the format isn't the most readable ... make it clean and like sleepers app". The old single 2000px card
+#   showed its text at ~4-5px in Discord. Now each update is 1 + ceil(matchups / 2) cards, 1200px wide and short
+#   enough that Discord shows each one full-size: (1) the biggest swing, the games, the scoring plays and the
+#   swings; (2..) two matchups per card as Sleeper's lineup table (player · slot · player, one row per slot).
+#   Rick: "put the most important matchup for the playoffs at the bottom and the least important at the top":
+#   matchups go in order of how much the result moves both managers' playoff odds (|win - lose|), smallest first.
+#   Each card is its own message (several images in one message shrink to a grid). Any failure -> the old card.
+
+SLP_CSS = """
+*{box-sizing:border-box;margin:0}
+body{width:1200px;background:#151b28;font-family:Inter,system-ui,sans-serif;color:#f2f4f8;-webkit-font-smoothing:antialiased}
+.card{padding:18px 20px 16px;background:#151b28}
+.top{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:800;letter-spacing:1.2px;color:#8e98ab}
+.top b{color:#f2f4f8}.top .sp{flex:1}
+.live{font-size:16px;font-weight:900;letter-spacing:1px;color:#ff5c66}
+.live i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ff5c66;margin-right:7px;vertical-align:1px}
+.live.fin{color:#8e98ab}.live.fin i{background:#8e98ab}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px}
+.two.one{grid-template-columns:1fr;max-width:700px;margin-left:auto;margin-right:auto}
+.m{background:#1d2535;border-radius:16px;overflow:hidden}
+.mh{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:center;padding:14px 16px 4px}
+.tm{display:flex;align-items:center;gap:10px;min-width:0}
+.tm.r{flex-direction:row-reverse;text-align:right}
+.av{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-size:20px;font-weight:900;color:#151b28;flex:none}
+.tn{min-width:0}
+.tn b{display:block;font-size:20px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tn small{display:block;font-size:15px;font-weight:600;color:#8e98ab;white-space:nowrap}
+.tn small .u{color:#3ddc97}.tn small .d{color:#ff7b83}
+.sc{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:2px 16px 12px;font-variant-numeric:tabular-nums}
+.sc>span{font-size:38px;font-weight:900;line-height:1}.sc>span.lo{color:#6d778b}
+.sc .wpm{display:flex;flex-direction:column;gap:5px}
+.sc .wpm div:first-child{display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#8e98ab}
+.sc .wpm b{color:#f2f4f8}.sc .wpm b.lo{color:#6d778b}
+.bar{height:6px;border-radius:3px;background:#2c3548;overflow:hidden;display:flex}
+.bar i{background:#3ddc97}.bar em{background:#2c3548}
+.ln{border-top:1px solid #273044}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 58px minmax(0,1fr);align-items:center;height:33px;padding:0 14px}
+.row+.row{border-top:1px solid #222b3d}
+.pc{display:flex;align-items:center;gap:8px;min-width:0}
+.pc.r{flex-direction:row-reverse}
+.pc span{font-size:18px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#dde2ea}
+.pc b{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;margin-left:auto}
+.pc.r b{margin-left:0;margin-right:auto}
+.pc.hi b{color:#3ddc97}
+.pc.no span,.pc.no b{color:#5f697d;font-weight:600}
+.pc .on{width:7px;height:7px;border-radius:50%;background:#3ddc97;flex:none}
+.sl{text-align:center;font-size:13px;font-weight:900;letter-spacing:.6px}
+.ft{display:flex;gap:18px;justify-content:center;margin-top:12px;font-size:14px;font-weight:600;color:#6d778b}
+.ft i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#3ddc97;margin-right:6px;vertical-align:1px}
+.hl{margin-top:12px;background:#1d2535;border-radius:16px;padding:14px 18px;display:flex;align-items:center;gap:16px}
+.hl .t{flex:1;font-size:26px;font-weight:800;min-width:0}.hl .t .d{color:#ff7b83}.hl .t .u{color:#3ddc97}
+.hl .t small{display:block;font-size:14px;font-weight:800;letter-spacing:1.2px;color:#8e98ab;margin-bottom:2px}
+.hl .k{text-align:right;font-size:17px;font-weight:600;color:#8e98ab;line-height:1.4;white-space:nowrap}
+.hl .k b{color:#f2f4f8}.hl .k em{font-style:normal;color:#3ddc97;font-weight:800}
+.cols{display:grid;grid-template-columns:400px minmax(0,1fr);gap:16px;margin-top:14px;align-items:start}
+.box{background:#1d2535;border-radius:16px;overflow:hidden}
+.bh{font-size:14px;font-weight:800;letter-spacing:1.2px;color:#8e98ab;padding:12px 16px 8px}
+.g{display:grid;grid-template-columns:30px 54px 1fr 54px 30px;align-items:center;gap:8px;height:44px;padding:0 14px;border-top:1px solid #222b3d}
+.g img{width:28px;height:28px;object-fit:contain}
+.g b{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}.g b.lo{color:#6d778b}.g b.r{text-align:right}
+.g b.ab{font-size:18px;color:#6d778b}
+.g span{text-align:center;font-size:15px;font-weight:700;color:#ff8a92;white-space:nowrap}.g span.ko{color:#8e98ab}.g span.f{color:#8e98ab}
+.e{display:grid;grid-template-columns:64px 30px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 16px;border-top:1px solid #222b3d}
+.e .p{font-size:19px;font-weight:800;color:#3ddc97;font-variant-numeric:tabular-nums}
+.e img{width:28px;height:28px;object-fit:contain}
+.e .n{font-size:18px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.e .d{font-size:15px;color:#8e98ab;font-weight:600;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.e .o{font-size:16px;font-weight:700;text-align:right;white-space:nowrap}.e .o small{display:block;font-size:13px;color:#8e98ab;font-weight:600}
+.e.dim .p,.e.dim .n,.e.dim .o{color:#8e98ab}
+.e.none{grid-template-columns:1fr;color:#8e98ab;font-size:17px;font-weight:600}
+.mv{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
+.mv .r2{display:flex;justify-content:space-between;font-size:17px;font-weight:600;padding:7px 16px;border-top:1px solid #222b3d;color:#dde2ea}
+.mv .r2 b{font-weight:800}.mv .u{color:#3ddc97}.mv .d{color:#ff7b83}
+"""
+SLP_SLOT = {"QB": "#ff6b85", "RB": "#2fd6a8", "WR": "#57a8ff", "TE": "#ffab45", "K": "#c39bff", "DEF": "#9aa5b8",
+            "FLEX": "#c9d1df", "SUPER_FLEX": "#ff9ecf", "REC_FLEX": "#9fd0ff", "WRRB_FLEX": "#9fe3cf", "IDP_FLEX": "#c9d1df"}
+SLP_SLOT_LABEL = {"SUPER_FLEX": "SFLEX", "REC_FLEX": "FLEX", "WRRB_FLEX": "FLEX", "IDP_FLEX": "IDP"}
+SLP_AV = ["#e8505b", "#3fa7ff", "#2fd6a8", "#ffa63d", "#b48cff", "#ff7ac6", "#5fd1e6", "#c3e65f", "#f0c419", "#8f9bff",
+          "#ff8f5e", "#4be38e"]
+_SLP_PAGES = {"pages": None}
+
+
+def _slp_page(body):
+    return ("<!doctype html><html><head><meta charset='utf-8'>"
+            "<link href='https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&display=swap' rel='stylesheet'>"
+            f"<style>{SLP_CSS}</style></head><body><div class='card'>{body}</div>"
+            "<script>addEventListener('load',()=>(document.fonts&&document.fonts.ready?document.fonts.ready:Promise.resolve())"
+            ".then(()=>setTimeout(()=>document.body.setAttribute('data-h',"
+            "Math.ceil(document.querySelector('.card').getBoundingClientRect().height)),60)))</script></body></html>")
+
+
+def _slp_top(week, sub, stamp):
+    import html as H
+    fin = stamp == "FINAL"
+    return (f"<div class='top'><b>WEEK {H.escape(str(week))}</b> · {H.escape(sub)}<span class='sp'></span>"
+            f"<span class='live{' fin' if fin else ''}'><i></i>{'FINAL' if fin else 'LIVE · ' + H.escape(stamp)}</span></div>")
+
+
+def _slp_av(name):
+    import html as H
+    return f"<div class='av' style='background:{SLP_AV[sum(map(ord, name or '?')) % len(SLP_AV)]}'>{H.escape((name or '?')[0].upper())}</div>"
+
+
+def _slp_name(pid, players):
+    pl = players.get(pid) or {}
+    if (pl.get("position") == "DEF") or not pl.get("full_name"):
+        return f"{pl.get('last_name') or pid} D/ST"
+    first, last = pl.get("first_name") or "", pl.get("last_name") or short_name(pl["full_name"])
+    return f"{first[:1]}. {last}" if first else last
+
+
+def _slp_slots():
+    try:
+        lg = league_settings("nfl") or {}
+        return [s for s in (lg.get("roster_positions") or []) if s not in ("BN", "IR", "TAXI")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _slp_importance(o):
+    w, l_ = o.get("po_w"), o.get("po_l")
+    return abs(w - l_) if w is not None and l_ is not None else 0.0
+
+
+def _slp_note(o, base_o):
+    left = len(o.get("left") or [])
+    lp = f"{left} to play" if left else "all played"
+    if o["po"] < 0.5 and (o.get("po_w") or 0) < 0.5:
+        return f"{lp} · out of playoffs"
+    mv = ""
+    if base_o:
+        d = o["po"] - base_o["po"]
+        if abs(d) >= 1:
+            mv = f" <span class='{'u' if d > 0 else 'd'}'>{'▲' if d > 0 else '▼'}{abs(d):.0f}</span>"
+    return f"{lp} · playoffs {o['po']:.0f}%{mv}"
+
+
+def _slp_lineup(x, o, players, slots):
+    """[(slot, name or None, points or None (= not started), playing now)] in Sleeper's slot order."""
+    raw = x.get("starters_raw") or x.get("starters") or []
+    left = set(o.get("left") or [])
+    pp = x.get("pp") or {}
+    n = max(len(slots), len(raw))
+    out = []
+    for i in range(n):
+        slot = slots[i] if i < len(slots) else "FLEX"
+        pid = raw[i] if i < len(raw) else None
+        if not pid or pid == "0":
+            out.append((slot, None, 0.0, False))
+            continue
+        pts = float(pp.get(pid) or 0)
+        todo = pid in left and pts == 0
+        out.append((slot, _slp_name(pid, players), None if todo else pts, pid in left and not todo))
+    return out
+
+
+def _slp_cell(c, right, best):
+    import html as H
+    slot, nm, pts, on = c
+    if nm is None:
+        return f"<div class='pc no{' r' if right else ''}'><span>Empty</span><b>0.0</b></div>"
+    cls = "no" if pts is None else ("hi" if best > 0 and pts == best else "")
+    dot = "<i class='on'></i>" if on else ""
+    return (f"<div class='pc {cls}{' r' if right else ''}'>{dot}<span>{H.escape(nm)}</span>"
+            f"<b>{'–' if pts is None else f'{pts:.1f}'}</b></div>")
+
+
+def _slp_matchup(live, ol, base, a, b, players, slots):
+    import html as H
+    A, B = live["rosters"][a], live["rosters"][b]
+    oa, ob = ol[a], ol[b]
+    la, lb = _slp_lineup(A, oa, players, slots), _slp_lineup(B, ob, players, slots)
+    while len(lb) < len(la):
+        lb.append(("FLEX", None, 0.0, False))
+    while len(la) < len(lb):
+        la.append(("FLEX", None, 0.0, False))
+    ba = max([c[2] for c in la if c[1] and c[2] is not None] or [0])
+    bb = max([c[2] for c in lb if c[1] and c[2] is not None] or [0])
+    rows = "".join(
+        f"<div class='row'>{_slp_cell(x, False, ba)}<div class='sl' style='color:{SLP_SLOT.get(x[0], '#c9d1df')}'>"
+        f"{H.escape(SLP_SLOT_LABEL.get(x[0], x[0]))}</div>{_slp_cell(y, True, bb)}</div>" for x, y in zip(la, lb))
+    ap, bp, wa = oa["cur"], ob["cur"], oa["win"]
+    return (f"<div class='m'><div class='mh'>"
+            f"<div class='tm'>{_slp_av(A['manager'])}<div class='tn'><b>{H.escape(A['manager'])}</b><small>{_slp_note(oa, (base or {}).get(a))}</small></div></div>"
+            f"<div class='tm r'>{_slp_av(B['manager'])}<div class='tn'><b>{H.escape(B['manager'])}</b><small>{_slp_note(ob, (base or {}).get(b))}</small></div></div></div>"
+            f"<div class='sc'><span class='{'' if ap >= bp else 'lo'}'>{ap:.1f}</span><div class='wpm'><div><b class='{'' if wa >= 50 else 'lo'}'>{wa:.0f}%</b>WIN CHANCE"
+            f"<b class='{'' if wa < 50 else 'lo'}'>{100 - wa:.0f}%</b></div><div class='bar'><i style='width:{wa:.1f}%'></i><em style='width:{100 - wa:.1f}%'></em></div></div>"
+            f"<span class='{'' if bp > ap else 'lo'}'>{bp:.1f}</span></div>"
+            f"<div class='ln'>{rows}</div></div>")
+
+
+def _slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta):
+    import html as H
+    swing = max(ol, key=lambda r: abs(ol[r]["win"] - prev[r]["win"]))
+    best = max(delta, key=lambda r: delta[r]) if delta else None
+    sw_a, sw_b = prev[swing]["win"], ol[swing]["win"]
+    gs = []
+    for e in events:
+        aw, hm = teams_of(e)
+        la, lh = H.escape(aw["team"].get("logo", "")), H.escape(hm["team"].get("logo", ""))
+        aa, ha = aw["team"]["abbreviation"], hm["team"]["abbreviation"]
+        if state_at and e["id"] in state_at:
+            s1, s2, stt = state_at[e["id"]]
+            fin = str(stt).upper().startswith("FINAL")
+            gs.append(f"<div class='g'><img src='{la}'><b class='{'' if s1 >= s2 else 'lo'}'>{s1}</b><span class='{'f' if fin else ''}'>{H.escape(str(stt))}</span>"
+                      f"<b class='r {'' if s2 >= s1 else 'lo'}'>{s2}</b><img src='{lh}'></div>")
+        else:
+            ko = parse_time(e["date"]).astimezone(UK).strftime("%H:%M")
+            gs.append(f"<div class='g'><img src='{la}'><b class='ab'>{H.escape(aa)}</b><span class='ko'>{ko}</span>"
+                      f"<b class='r ab'>{H.escape(ha)}</b><img src='{lh}'></div>")
+    rank = lambda p: (0 if p["owner"] and p["starting"] else 1 if p["owner"] else 2, -p["pts"])  # noqa: E731
+    es = []
+    for p in sorted(scoring, key=rank)[:9]:
+        st_ = p["owner"] and p["starting"]
+        own = (f"{H.escape(p['owner'])}<small>{'starting' if p['starting'] else 'bench'}</small>" if p["owner"]
+               else "Free agent<small>&nbsp;</small>")
+        es.append(f"<div class='e{'' if st_ else ' dim'}'><div class='p'>+{p['pts']:.1f}</div><img src='{H.escape(p.get('logo') or '')}'>"
+                  f"<div style='min-width:0'><div class='n'>{H.escape(p['who'])}</div><div class='d'>{H.escape(p['what'])}</div></div>"
+                  f"<div class='o'>{own}</div></div>")
+    if not es:
+        es = ["<div class='e none'>No scores since the last update</div>"]
+    more = len(scoring) - 9
+    if more > 0:
+        es.append(f"<div class='e none'>+ {more} more</div>")
+
+    def movers(key):
+        rs = sorted(ol, key=lambda r: -abs(ol[r][key] - prev[r][key]))[:3]
+        return "".join(f"<div class='r2'>{H.escape(live['rosters'][r]['manager'])}<b>{prev[r][key]:.0f}% → "
+                       f"<span class='{'u' if ol[r][key] >= prev[r][key] else 'd'}'>{ol[r][key]:.0f}%</span></b></div>" for r in rs)
+    kb = (f"Best 30 min: <b>{H.escape(live['rosters'][best]['manager'])}</b> <em>+{delta[best]:.1f}</em><br>" if best is not None else "")
+    body = (_slp_top(live["week"], "SUNDAY WINDOW", stamp)
+            + f"<div class='hl'><div class='t'><small>BIGGEST SWING</small>{H.escape(live['rosters'][swing]['manager'])}'s win chance "
+              f"<span class='{'u' if sw_b >= sw_a else 'd'}'>{sw_a:.0f}% → {sw_b:.0f}%</span></div>"
+              f"<div class='k'>{kb}<b>{len(scoring)}</b> score{'s' if len(scoring) != 1 else ''} since the last update</div></div>"
+            + f"<div class='cols'><div class='box'><div class='bh'>GAMES</div>{''.join(gs)}</div>"
+              f"<div class='box'><div class='bh'>SCORING PLAYS SINCE THE LAST UPDATE</div>{''.join(es)}</div></div>"
+            + f"<div class='mv'><div class='box'><div class='bh'>WIN CHANCE SWINGS</div>{movers('win')}</div>"
+              f"<div class='box'><div class='bh'>PLAYOFF ODDS MOVERS</div>{movers('po')}</div></div>")
+    return _slp_page(body)
+
+
+def nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev, delta):
+    """The Sleeper-style cards for one Sunday-window update: [scores page, matchup pages...]."""
+    players = sleeper_players("nfl")
+    slots = _slp_slots()
+    pairs = sorted(live["pairs"], key=lambda p: _slp_importance(ol[p[0]]) + _slp_importance(ol[p[1]]))
+    pages = [_slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta)]
+    chunks = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+    for i, ch in enumerate(chunks):
+        sub = f"MATCHUPS {i + 1} OF {len(chunks)}" + (" · BIGGEST PLAYOFF GAMES LAST" if i == 0 and len(chunks) > 1 else "")
+        body = (_slp_top(live["week"], sub, stamp)
+                + f"<div class='two{' one' if len(ch) == 1 else ''}'>{''.join(_slp_matchup(live, ol, base, a, b, players, slots) for a, b in ch)}</div>"
+                + "<div class='ft'><span><i></i>playing now</span><span>– not started</span><span>% = win chance</span></div>")
+        pages.append(_slp_page(body))
+    return pages
+
+
+_nfl_live_update_html_old = nfl_live_update_html
+
+
+def nfl_live_update_html(stamp, title, events, state_at, scoring, live, ol, base, prev, delta):
+    """Builds the Sleeper-style pages for _post_card (live.png) and returns the old card as the fallback."""
+    try:
+        _SLP_PAGES["pages"] = nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev, delta)
+    except Exception as ex:  # noqa: BLE001
+        _SLP_PAGES["pages"] = None
+        log(f"Sleeper-style live cards failed, old card instead: {ex}")
+    return _nfl_live_update_html_old(stamp, title, events, state_at, scoring, live, ol, base, prev, delta)
+
+
+_post_card_slp = _post_card
+
+
+def _post_card(hook, html_text, content, embed, name):
+    pages = _SLP_PAGES.get("pages") if name == "live.png" else None
+    if not pages:
+        return _post_card_slp(hook, html_text, content, embed, name)
+    _SLP_PAGES["pages"] = None
+    pngs = []
+    for pg in pages:
+        try:
+            png = _render_card_web(inline_images(pg), 1200)
+        except Exception as ex:  # noqa: BLE001
+            log(f"Sleeper-style live card render failed: {ex}")
+            png = None
+        if not png:
+            return _post_card_slp(hook, html_text, content, embed, name)
+        pngs.append(png)
+    ok = discord(hook, [], "live.png", content=content, files={"live.png": pngs[0]})
+    if not ok:
+        return False
+    for i, png in enumerate(pngs[1:], start=2):
+        if not discord(hook, [], f"live-{i}.png", files={f"live-{i}.png": png}):
+            log(f"Sleeper-style live card {i} of {len(pngs)} not sent")
+    return True
 
 
 if __name__ == "__main__":
