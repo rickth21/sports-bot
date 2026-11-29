@@ -14428,12 +14428,44 @@ def _post_card(hook, html_text, content, embed, name):
         if not png:
             return _post_card_slp(hook, html_text, content, embed, name)
         pngs.append(png)
+    names = ["live.png"] + [f"live-{i}.png" for i in range(2, len(pngs) + 1)]
+    if _slp_edit_last(hook, pngs, names, content):
+        return True
     ok = discord(hook, [], "live.png", content=content, files={"live.png": pngs[0]})
     if not ok:
         return False
-    for i, png in enumerate(pngs[1:], start=2):
-        if not discord(hook, [], f"live-{i}.png", files={f"live-{i}.png": png}):
-            log(f"Sleeper-style live card {i} of {len(pngs)} not sent")
+    ids, ch = [_LAST_MSG.get("id")], _LAST_MSG.get("channel_id")
+    for png, nm in zip(pngs[1:], names[1:]):
+        if discord(hook, [], nm, files={nm: png}):
+            ids.append(_LAST_MSG.get("id"))
+        else:
+            ids.append(None)
+            log(f"Sleeper-style live card {nm} not sent")
+    st = _NFL_ST.get("st")
+    if st is not None and ch and all(ids):
+        st["slp_live"] = {"ids": ids, "ch": str(ch), "hook": hook[-12:], "t": int(time.time())}
+    return True
+
+
+def _slp_edit_last(hook, pngs, names, content):
+    """29 Nov 2026 (Rick: "if there's no messages make it just edit and update so it doesnt send a notification"):
+    when nobody has posted in the channel since our last update, that update's messages are edited in place (an edit
+    sends no notification). Needs the bot token to see the channel; anything unclear -> post new messages."""
+    st = _NFL_ST.get("st")
+    rec = (st or {}).get("slp_live") or {}
+    ids, ch = rec.get("ids") or [], rec.get("ch")
+    if not (ids and ch and BOT_TOKEN and len(ids) == len(pngs) and rec.get("hook") == hook[-12:]
+            and time.time() - int(rec.get("t") or 0) < 6 * 3600):
+        return False
+    code, msgs = discord_api("GET", f"/channels/{ch}/messages?limit=1")
+    if code != 200 or not msgs or str(msgs[0].get("id")) != str(ids[-1]):
+        return False                                   # someone posted since (or can't tell): new messages
+    for i, (mid, png, nm) in enumerate(zip(ids, pngs, names)):
+        if not discord_edit(hook, mid, png, nm, content if i == 0 else None):
+            log(f"Sleeper-style live card edit failed ({nm}) · posting new messages")
+            return False
+    rec["t"] = int(time.time())
+    log("Sunday window: last update edited in place (nothing posted since)")
     return True
 
 
