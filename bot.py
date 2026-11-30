@@ -1645,7 +1645,37 @@ def season_history(sport, upto):
                 rec[b]["w"] += 1; rec[a]["l"] += 1  # noqa: E702
             else:
                 rec[a]["t"] += 1; rec[b]["t"] += 1  # noqa: E702
+    try:
+        _official_standings(sport, lid, upto, scores, rec)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"official standings unavailable: {e}")
     return scores, rec
+
+
+def _official_standings(sport, lid, upto, scores, rec):
+    """Sleeper's own standings (roster settings) are what the app shows. The public matchups feed gets Lock-In
+    leagues wrong (locks missing or stale), so W-L, PF and PA rebuilt from it can be badly off (Rick, 30 Nov:
+    the NBA title race had Hoodiess 5-1 and Rickth21 2-4 when the app said 4-2 and 4-2). When the standings
+    cover exactly the weeks asked for, use them, and scale each team's weekly scores to its real points for."""
+    lg = fetch_url(f"{SLEEPER}/league/{lid}", tries=2) or {}
+    st = lg.get("settings") or {}
+    po_start = int(st.get("playoff_week_start") or 99)
+    done = int(st.get("last_scored_leg") or (int(st.get("leg") or 0) - 1))     # last finished week
+    if upto != min(done, po_start - 1) or upto < 1:
+        return
+    for r in fetch_url(f"{SLEEPER}/league/{lid}/rosters", tries=2) or []:
+        x = r.get("settings") or {}
+        if x.get("wins") is None:
+            continue
+        rid = r["roster_id"]
+        pf = float(x.get("fpts") or 0) + float(x.get("fpts_decimal") or 0) / 100
+        pa = float(x.get("fpts_against") or 0) + float(x.get("fpts_against_decimal") or 0) / 100
+        cur = rec.setdefault(rid, {"w": 0, "l": 0, "t": 0, "pf": 0.0})
+        wk = scores.get(rid) or []
+        tot = sum(wk)
+        if tot > 0 and pf > 0:
+            scores[rid] = [v * pf / tot for v in wk]
+        cur.update(w=int(x.get("wins") or 0), l=int(x.get("losses") or 0), t=int(x.get("ties") or 0), pf=pf, pa=pa)
 
 
 def simulate_odds(sport, settings, scores, rec, upto, sims=4000):
@@ -8926,9 +8956,9 @@ def maybe_daily_race(st):
 
 # ------------------------------------------------ extras: power rankings, waiver wire, trade check-ups, league records
 
-def power_rankings(sport, upto):
+def power_rankings(sport, upto, hist=None):
     """Order of teams by all-play record (55%), points for (25%) and last-3-weeks form (20%)."""
-    scores, rec = season_history(sport, upto)
+    scores, rec = hist or season_history(sport, upto)
     if not scores:
         return [], {}, {}
     weeks = max(len(v) for v in scores.values())
@@ -10333,8 +10363,12 @@ def recap_v2_html(sport, week, live, settings):
     except Exception as e:  # noqa: BLE001
         _log_plain(f"recap next week unavailable: {e}")
     try:
-        now_r, _, _ = power_rankings(sport, week)
-        prev_r, _, _ = power_rankings(sport, week - 1) if week > 1 else ([], {}, {})
+        # last week's order from the same (official, scaled) scores minus this week, so the moves compare like with like
+        sc_, rc_ = season_history(sport, week)
+        now_r, _, _ = power_rankings(sport, week, (sc_, rc_))
+        prev = {r: v[:-1] for r, v in sc_.items()}
+        prev_r, _, _ = (power_rankings(sport, week - 1, (prev, {r: {"pf": sum(v)} for r, v in prev.items()}))
+                        if week > 1 else ([], {}, {}))
         mv = []
         for i, r in enumerate(now_r, 1):
             if r in prev_r:
