@@ -13801,6 +13801,25 @@ body,.card{width:1100px!important}
 @keyframes e_tw2{0%,100%{opacity:.15;transform:scale(.5) rotate(0)}50%{opacity:1;transform:scale(1.15) rotate(45deg)}}
 @keyframes e_tw3{0%,100%{opacity:.6;transform:scale(.8)}25%{opacity:1;transform:scale(1.2)}75%{opacity:.1;transform:scale(.4)}}
 """
+ELIM_CSS += """
+.stw{width:280px!important;right:18px!important}.estamp{font-size:50px!important}.estamp.ko{font-size:40px!important}
+.wks{display:flex;gap:3px;margin-top:8px;flex-wrap:nowrap;max-width:560px}
+.wk{display:flex;flex-direction:column;align-items:center;flex:1;min-width:0;padding:2px 0 3px;border-radius:7px;font-size:16px;font-weight:900;line-height:1.05}
+.wk i{font-style:normal;font-size:12px;font-weight:800;opacity:.75}.wk em{font-style:normal;font-size:12px;font-weight:800;opacity:.85}
+.wk.w{background:rgba(75,227,164,.2);color:#7ee2a8;box-shadow:inset 0 0 0 1.5px rgba(75,227,164,.45)}
+.wk.l{background:rgba(255,80,90,.16);color:#ff9a9e;box-shadow:inset 0 0 0 1.5px rgba(255,120,128,.4)}
+.wk.end{box-shadow:inset 0 0 0 2.5px #ffd166,0 0 12px rgba(255,209,102,.55);color:#ffe3a3}
+.eh .cd{font-size:18px!important;margin-top:6px!important;max-width:560px!important}
+.bt3{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.pt3{display:grid;grid-template-columns:74px minmax(0,1fr);gap:12px;align-items:center;padding:9px 14px;border-radius:14px;
+ background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.08)}
+.pt3 img{width:74px;height:74px;border-radius:50%;object-fit:cover;background:#1c2233;box-shadow:0 0 0 3px rgba(245,185,66,.6)}
+.pt3 .bw{width:74px;height:74px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:34px;color:#1b1305;
+ background:linear-gradient(135deg,#ffd166,#ff9a3c)}
+.pt3 .k{font-size:15px;font-weight:900;letter-spacing:1.6px;color:#ffd166}
+.pt3 b{display:block;font-size:24px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pt3 .x{font-size:17px;font-weight:700;color:#cfd5e1}.pt3 .x b{display:inline;font-size:17px;color:#ffe3a3}
+"""
 ELIM_STILL = "<style>*,*::before,*::after{animation:none!important}</style>"
 ELIM_FONT = "<link href='https://fonts.googleapis.com/css2?family=Anton&display=swap' rel='stylesheet'>"
 ELIM_LINES = [
@@ -13930,8 +13949,22 @@ def elim_data(sport, rid, settings=None, ko=None):
                           "pts": round(pts.get(pid, 0.0), 1)})
     young.sort(key=lambda x: -x["pts"])
     mvp = max(((pid, pts.get(pid, 0.0)) for pid in me.get("players") or []), key=lambda x: x[1], default=(None, 0))
-    mvp = {"name": (players.get(mvp[0]) or {}).get("full_name") or "", "pos": (players.get(mvp[0]) or {}).get("position") or "",
-           "pts": mvp[1]} if mvp[0] else None
+    mvp = {"pid": mvp[0], "name": (players.get(mvp[0]) or {}).get("full_name") or "", "pos": (players.get(mvp[0]) or {}).get("position") or "",
+           "pts": mvp[1], "age": int(_elim_age(players.get(mvp[0]) or {}) or 0)} if mvp[0] else None
+    old_at = {"RB": 27, "WR": 29, "TE": 30, "QB": 33}
+    vets = []
+    for pid in me.get("players") or []:
+        p = players.get(pid) or {}
+        a = _elim_age(p)
+        if p.get("position") in old_at and a and a >= old_at[p["position"]] and pts.get(pid, 0) >= 60:
+            vets.append({"pid": pid, "name": p.get("full_name") or pid, "pos": p["position"], "age": int(a), "pts": pts.get(pid, 0.0)})
+    vets = [v for v in vets if not mvp or v["pid"] != mvp["pid"]]          # never the same man as the MVP tile
+    vet = max(vets, key=lambda v: v["pts"] + 8 * (v["age"] - old_at[v["pos"]]), default=None)
+    room_who = {}
+    for pos in ("QB", "RB", "WR", "TE"):
+        mine_ = sorted(((pts.get(pid, 0.0), (players.get(pid) or {}).get("full_name") or "")
+                        for pid in me.get("players") or [] if (players.get(pid) or {}).get("position") == pos), reverse=True)
+        room_who[pos] = mine_[:2]
     room_n = {"QB": 1, "RB": 2, "WR": 3, "TE": 1}
     room = {}
     for r, pe in people.items():
@@ -13946,7 +13979,7 @@ def elim_data(sport, rid, settings=None, ko=None):
             "w": int(r0.get("w", me.get("w", 0))), "l": int(r0.get("l", me.get("l", 0))), "t": int(r0.get("t", 0)),
             "pf": float(r0.get("pf", me.get("pf", 0.0))), "place": len(rids) - asc.index(rid) if rid in asc else None,
             "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "rooms": rooms, "games": sorted(games, key=lambda g: g["wk"]), "wk_scores": wk_scores,
-            "pf_rank": pf_rank, "pa_rank": pa_rank, "mvp": mvp, "avg_age": avg_age.get(rid),
+            "pf_rank": pf_rank, "pa_rank": pa_rank, "mvp": mvp, "vet": vet, "room_who": room_who, "avg_age": avg_age.get(rid),
             "age_rank": age_rank.get(rid), "names": {r: people[r]["manager"] for r in people},
             "status": (status.get(rid) or {}).get("status"), "ko": ko}
 
@@ -14074,6 +14107,17 @@ def _elim_sealer(d):
     return G[0] if G else None
 
 
+def _elim_strip(d):
+    """Their season week by week: W/L chips with their score, the week it ended marked."""
+    G = [g for g in d.get("games") or [] if g["me"] or g["opp"]]
+    if not G:
+        return ""
+    end = d.get("week")
+    chips = "".join(f"<span class='wk {'w' if g['me'] > g['opp'] else 'l'}{' end' if g['wk'] == end else ''}'>"
+                    f"<i>{g['wk']}</i>{'W' if g['me'] > g['opp'] else 'L'}<em>{g['me']:.0f}</em></span>" for g in G)
+    return f"<div class='wks'>{chips}</div>"
+
+
 def _elim_story(d):
     ko = d.get("ko")
     if ko:
@@ -14091,7 +14135,7 @@ def _elim_story(d):
         bits.append(opts[_elim_k(d) % len(opts)])
     if facts:
         bits.append(facts[0][1])
-    return " ".join(bits) or f"The {d['season']} run ends here. The <b>{d['nxt']} draft</b> is where it turns."
+    return " ".join(bits[:2]) or f"The {d['season']} run ends here. The <b>{d['nxt']} draft</b> is where it turns."
 
 
 def _elim_class_watch(d):
@@ -14135,8 +14179,26 @@ def _elim_class_watch(d):
     s2 = ""
     if weak and wr_ and wr_ >= max(1, n - 4):
         f0 = next((b for b in fit[top["slot"] - 1:] if b is not target), None) if weak != "WR" or not target else None
-        s2 = (f" Your {weak} room ranks **{_ord(wr_)} of {n}** in points"
-              + (f", so {who(f0)} is one to watch." if f0 else ", so that's the room to fix first."))
+        rw = (d.get("room_who") or {}).get(weak) or []
+        lead = rw[0] if rw else None
+        best = rooms[weak]["best"]
+        if lead and lead[1]:
+            kk = {"QB": 1, "RB": 2, "WR": 3, "TE": 1}[weak]
+            grp = f"Your {weak}" if kk == 1 else f"Your top {kk} {weak}s"
+            s2 = (f" {grp} scored **{rooms[weak]['mine']:.0f}** pts (led by **{short_name(lead[1])}**, {lead[0]:.0f}); "
+                  f"the league's best managed {best:.0f}.") if kk > 1 else \
+                 (f" **{short_name(lead[1])}** was your best {weak} with **{lead[0]:.0f}** pts; "
+                  f"the league's top {weak} scored {best:.0f}.")
+        else:
+            s2 = f" Your {weak}s have scored {rooms[weak]['mine']:.0f} pts all year, the best room has {best:.0f}."
+        if f0:
+            s2 += f" {who(f0)} would fix that."
+        elif len(firsts) >= 2:
+            s2 += f" The **{_pick_txt(1, firsts[1]['slot'])}** is the pick for it."
+        else:
+            later = next((p for p in d["picks"][nxt]["own"] if p["rd"] >= 2 and p["slot"]), None)
+            if later:
+                s2 += f" Use the **{_pick_txt(later['rd'], later['slot'])}** on one."
     elif len(firsts) >= 2:
         s2 = (f" The extra first (**{_pick_txt(1, firsts[1]['slot'])}** via {names.get(firsts[1]['orig'], '?')}) "
               f"means two swings at a {nxt} starter.")
@@ -14164,7 +14226,7 @@ def elim_html(d):
     hero = (f"<div class='eh shk'>{av}<div style='min-width:0'>"
             f"<div class='kk'>💐 CONDOLENCES</div><div class='{nmc} disp'>{H.escape(nm)}</div>"
             f"<div class='sb'>{team}<b>{rec_txt}</b> · <b>{d['pf']:,.1f}</b> PF{place}</div>"
-            f"<div class='cd'>{_elim_story(d)}</div>"
+            f"{_elim_strip(d)}<div class='cd'>{_elim_story(d)}</div>"
             f"</div><div class='stw'><div class='fl'></div><div class='estamp disp{' ko' if ko else ''}'>{'KNOCKED OUT' if ko else 'ELIMINATED'}"
             f"<small>{_ko_round(ko) + ' · WEEK ' + str(ko['week']) if ko else 'OFFICIALLY · WEEK ' + str(d['week'])}</small></div></div></div>")
     own_next = d["picks"][nxt]["own"]
@@ -14210,6 +14272,26 @@ def elim_html(d):
     cw_txt = _elim_class_watch(d)
     cw = (f"<div class='cw'><div class='k disp'>{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small></div>"
           f"<div class='t'>{_md_inline(cw_txt)}</div></div>") if cw_txt else ""
+    tiles = []
+    mv, vt = d.get("mvp"), d.get("vet")
+    def ptile(k, p, line):
+        img = f"<img src='https://sleepercdn.com/content/nfl/players/thumb/{H.escape(str(p['pid']))}.jpg'>"
+        return (f"<div class='pt3'>{img}<div><div class='k'>{k}</div><b>{H.escape(short_name(p['name']))}</b>"
+                f"<div class='x'>{line}</div></div></div>")
+    if mv:
+        tiles.append(ptile("🏅 YOUR MVP", mv, f"{mv['pos']} · <b>{mv['pts']:.0f}</b> pts this season"))
+    if vt and (not mv or vt["pid"] != mv["pid"]):
+        tiles.append(ptile("💰 SELL WHILE HE'S HOT", vt, f"{vt['pos']} · {vt['age']} · {vt['pts']:.0f} pts: cash in for picks"))
+    else:
+        mine = [x for x in d.get("wk_scores") or [] if x[1] == d["rid"]]
+        if mine:
+            hi = max(mine)
+            g = next((g for g in d.get("games") or [] if g["wk"] == hi[2]), None)
+            vs = f" vs {H.escape(names.get(g['opp_rid'], '?'))}" if g else ""
+            tiles.append(f"<div class='pt3'><div class='bw disp'>{hi[0]:.0f}</div><div><div class='k'>🔥 BEST WEEK</div>"
+                         f"<b>Week {hi[2]}{vs}</b><div class='x'>your top score of the season</div></div></div>")
+    if tiles:
+        cw = f"<div class='bt3'>{''.join(tiles)}</div>" + cw
     foot = (f"<div class='ef'><span>Projection: standings order (wins, then points for) — worst record picks first</span>"
             f"<span>Donald · the war room never closes</span></div>")
     body = (_rd_top(sport, f"{league} · {season}", f"{nxt} DRAFT OUTLOOK") + hero
