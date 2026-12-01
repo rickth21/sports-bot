@@ -14219,9 +14219,12 @@ def elim_html(d):
 
 
 def elim_content(d):
-    """Rick, 1 Dec: "@NFL Fantasy role FIRST, then the manager's Discord mention, then the same message line"."""
+    """Rick, 1 Dec: "@NFL Fantasy role FIRST, then the manager's Discord mention". Later the same day: "we dont want
+    external writing" -- the message is only the two pings; everything else is on the card."""
     role = str(_elim_cfg(d["sport"]).get("mention_role_id") or "").strip()
     pings = " ".join(x for x in ((f"<@&{role}>" if role.isdigit() else ""), _elim_tag(d["sport"], d["manager"])) if x)
+    if (_elim_cfg(d["sport"]).get("pings_only", True)):
+        return pings
     ko = d.get("ko")
     if ko:
         where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
