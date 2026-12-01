@@ -13736,6 +13736,7 @@ body,.card{width:1100px!important}
 .stw{position:absolute;right:26px;top:50%;margin-top:-62px;width:330px;height:124px;display:flex;align-items:center;justify-content:center}
 .fl{position:absolute;inset:-60px;border-radius:50%;background:radial-gradient(circle,rgba(255,60,70,.75) 0%,rgba(255,60,70,0) 62%);opacity:0;
  animation:e_flash 2s linear infinite}
+.estamp.ko{font-size:46px}
 .estamp{position:relative;font-size:58px;color:#ff3b47;padding:4px 18px 0;border:6px double #ff3b47;border-radius:12px;transform:rotate(-9deg);
  background:rgba(30,4,8,.55);text-shadow:0 0 18px rgba(255,59,71,.7);box-shadow:0 0 26px rgba(255,59,71,.55),inset 0 0 18px rgba(255,59,71,.35);
  animation:e_slam 2s linear infinite;line-height:1.15}
@@ -13836,13 +13837,20 @@ def _elim_tag(sport, manager):
 
 
 def _elim_due(ts, hour):
-    """Next calendar day at hour:00 UK after ts."""
-    d = datetime.fromtimestamp(ts, UK).date() + timedelta(days=1)
-    return datetime(d.year, d.month, d.day, int(hour), 0, tzinfo=UK).timestamp()
+    """The first hour:00 UK after ts: today's if it hasn't passed yet, otherwise tomorrow's (Rick, 1 Dec: "the moment
+    they [reach] midday UK time after they are mathematically eliminated"). Before, it always waited for the next
+    day, so teams knocked out by Monday night's game (04:30 UK Tuesday) waited until Wednesday."""
+    t = datetime.fromtimestamp(ts, UK)
+    due = datetime(t.year, t.month, t.day, int(hour), 0, tzinfo=UK)
+    if due.timestamp() <= ts:
+        d = t.date() + timedelta(days=1)
+        due = datetime(d.year, d.month, d.day, int(hour), 0, tzinfo=UK)
+    return due.timestamp()
 
 
-def elim_data(sport, rid, settings=None):
-    """Everything the eliminated card needs for roster rid (live Sleeper data)."""
+def elim_data(sport, rid, settings=None, ko=None):
+    """Everything the eliminated card needs for roster rid (live Sleeper data). ko = {"round", "rounds", "week"} for a
+    team knocked out of the playoffs (lost a playoff game) instead of eliminated in the regular season."""
     lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
     settings = settings or league_settings(sport)
     s = settings.get("settings") or {}
@@ -13914,7 +13922,7 @@ def elim_data(sport, rid, settings=None):
             "pf": float(r0.get("pf", me.get("pf", 0.0))), "place": len(rids) - asc.index(rid) if rid in asc else None,
             "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "avg_age": avg_age.get(rid),
             "age_rank": age_rank.get(rid), "names": {r: people[r]["manager"] for r in people},
-            "status": (status.get(rid) or {}).get("status")}
+            "status": (status.get(rid) or {}).get("status"), "ko": ko}
 
 
 def _elim_verdict(d):
@@ -13932,10 +13940,24 @@ def _elim_verdict(d):
     if star and star["age"] <= 24:
         bits.append(f"{short_name(star['name'])} ({star['age']}) to build around")
     if len(bits) >= 2:
-        return f"{', '.join(bits[:-1])} and {bits[-1]}. Down this year, dangerous next year."
+        t = f"{', '.join(bits[:-1])} and {bits[-1]}"
+        return f"{t[:1].upper()}{t[1:]}. Down this year, dangerous next year."
     if bits:
         return f"{bits[0][:1].upper()}{bits[0][1:]}. The rebuild has a real head start."
     return "Reset, reload, return. Every dynasty title starts with a season like this."
+
+
+def _ko_round(ko):
+    """KNOCKED OUT · ROUND N (the last round is THE FINAL)."""
+    return "THE FINAL" if ko["round"] >= ko.get("rounds", 99) else f"ROUND {ko['round']}"
+
+
+def _elim_story(d):
+    ko = d.get("ko")
+    if not ko:
+        return f"The {d['season']} run ends here. Heads up though: the <b>{d['nxt']} draft</b> is about to be very kind to you."
+    where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
+    return f"A playoff run that ended {where}. Proud season, and the <b>{d['nxt']} draft</b> reloads the roster."
 
 
 def _pick_txt(rd, slot):
@@ -13948,6 +13970,7 @@ def elim_html(d):
     league = CONFIG[sport].get("league_name", "League")
     nxt, season = d["nxt"], d["season"]
     names = d["names"]
+    ko = d.get("ko")
     nm = d["manager"]
     nmc = "nm2" + (" l2" if len(nm) > 17 else (" l1" if len(nm) > 13 else ""))
     av = (f"<img class='av' src='https://sleepercdn.com/avatars/{H.escape(d['avatar'])}'>" if d.get("avatar")
@@ -13958,9 +13981,9 @@ def elim_html(d):
     hero = (f"<div class='eh shk'>{av}<div style='min-width:0'>"
             f"<div class='kk'>💐 CONDOLENCES</div><div class='{nmc} disp'>{H.escape(nm)}</div>"
             f"<div class='sb'>{team}<b>{rec_txt}</b> · <b>{d['pf']:,.1f}</b> PF{place}</div>"
-            f"<div class='cd'>The {season} run ends here. Heads up though: the <b>{nxt} draft</b> is about to be very kind to you.</div>"
-            f"</div><div class='stw'><div class='fl'></div><div class='estamp disp'>ELIMINATED"
-            f"<small>OFFICIALLY · WEEK {d['week']}</small></div></div></div>")
+            f"<div class='cd'>{_elim_story(d)}</div>"
+            f"</div><div class='stw'><div class='fl'></div><div class='estamp disp{' ko' if ko else ''}'>{'KNOCKED OUT' if ko else 'ELIMINATED'}"
+            f"<small>{_ko_round(ko) + ' · WEEK ' + str(ko['week']) if ko else 'OFFICIALLY · WEEK ' + str(d['week'])}</small></div></div></div>")
     own_next = d["picks"][nxt]["own"]
     mine = next((p for p in own_next if p["orig"] == d["rid"]), None)
     best = min(own_next, key=lambda p: (p["rd"], p["slot"] or 99)) if own_next else None
@@ -14013,13 +14036,21 @@ def elim_html(d):
 
 
 def elim_content(d):
-    import zlib
-    i = zlib.crc32(f"{d['sport']}-{d['season']}-{d['rid']}".encode()) % len(ELIM_LINES)
-    line = ELIM_LINES[i].format(tag=_elim_tag(d["sport"], d["manager"]), season=d["season"], nxt=d["nxt"])
+    """Rick, 1 Dec: "@NFL Fantasy role FIRST, then the manager's Discord mention, then the same message line"."""
+    role = str(_elim_cfg(d["sport"]).get("mention_role_id") or "").strip()
+    pings = " ".join(x for x in ((f"<@&{role}>" if role.isdigit() else ""), _elim_tag(d["sport"], d["manager"])) if x)
+    ko = d.get("ko")
+    if ko:
+        where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
+        line = f"{pings} It's over for {d['season']}. Knocked out {where}, but what a season 🏈"
+    else:
+        line = f"{pings} It's over for {d['season']}. Chin up: your war room opens early this year 🧠"
     own = d["picks"][d["nxt"]]["own"]
     best = min(own, key=lambda p: (p["rd"], p["slot"] or 99)) if own else None
     if best and best["slot"]:
-        line += f"\n✨ Silver lining: projected **{_pick_txt(best['rd'], best['slot'])}** in the {d['nxt']} rookie draft if the standings hold."
+        pk = _pick_txt(best["rd"], best["slot"])
+        line += (f"\n✨ Next up: the {d['nxt']} rookie draft, projected **{pk}** if the standings hold." if ko else
+                 f"\n✨ Silver lining: projected **{pk}** in the {d['nxt']} rookie draft if the standings hold.")
     return line
 
 
@@ -14082,8 +14113,8 @@ def elim_anim(html_text):
     return _elim_anim_frames(html_text)
 
 
-def post_elim(sport, rid, settings=None):
-    d = elim_data(sport, rid, settings)
+def post_elim(sport, rid, settings=None, ko=None):
+    d = elim_data(sport, rid, settings, ko)
     html_text = elim_html(d)
     hook = NFL_HOOK if sport == "nfl" else NBA_HOOK
     content = elim_content(d)
@@ -14118,18 +14149,37 @@ def maybe_elim_posts(st):
                 po = int(s.get("playoff_week_start") or 15)
                 week = completed_week(sport, settings)
                 checked[sport] = now
+                store = st.setdefault("elim", {}).setdefault(f"{sport}-{settings.get('season')}", {})
+                hour = cfg.get("hour_uk", 12)
+                for e in store.values():                  # older entries: due at the first midday after they were seen
+                    if not e.get("posted") and e.get("seen"):
+                        e["due"] = min(float(e.get("due") or 0) or 9e12, _elim_due(float(e["seen"]), hour))
+
+                def _add(r, why, ko=None):
+                    if str(r) in store:                   # once per team per season, whatever the reason
+                        return
+                    store[str(r)] = {"seen": now, "due": now if first else _elim_due(now, hour), "posted": None}
+                    if ko:
+                        store[str(r)]["ko"] = ko
+                    log(f"{sport} {why}: roster {r}, post due "
+                        f"{datetime.fromtimestamp(store[str(r)]['due'], UK):%a %d %b %H:%M} UK")
                 if week >= 1:
                     reg = min(week, po - 1)
                     _, rec = season_history(sport, reg)
                     if rec:
                         status = playoff_status(settings, rec, reg)
-                        store = st.setdefault("elim", {}).setdefault(f"{sport}-{settings.get('season')}", {})
                         for r, v in status.items():
-                            if v.get("status") == "out" and str(r) not in store:
-                                store[str(r)] = {"seen": now, "due": now if first else _elim_due(now, cfg.get("hour_uk", 12)),
-                                                 "posted": None}
-                                log(f"{sport} eliminated: roster {r}, post due "
-                                    f"{datetime.fromtimestamp(store[str(r)]['due'], UK):%a %d %b %H:%M} UK")
+                            if v.get("status") == "out":
+                                _add(r, "eliminated")
+                if week >= po:                            # playoffs: whoever lost a title-bracket game is knocked out
+                    lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+                    br = fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2) or []
+                    main = [m for m in br if m.get("p") in (None, 1)]
+                    rounds = max((int(m.get("r") or 0) for m in main), default=0)
+                    for m in main:
+                        if m.get("l") is not None and m.get("w") is not None:
+                            rd = int(m.get("r") or 0)
+                            _add(int(m["l"]), "knocked out", {"round": rd, "rounds": rounds, "week": po + rd - 1})
         except Exception as ex:  # noqa: BLE001
             log(f"{sport} eliminated check error: {ex}")
     # post: at most one per check, never bunched
@@ -14145,9 +14195,9 @@ def maybe_elim_posts(st):
                 due.append((float(e["due"]), key, sport, r, e))
     if not due:
         return
-    _, key, sport, r, e = min(due)
+    _, key, sport, r, e = min(due, key=lambda x: x[:4])
     try:
-        ok = post_elim(sport, int(r))
+        ok = post_elim(sport, int(r), ko=e.get("ko"))
     except Exception as ex:  # noqa: BLE001
         log(f"{sport} eliminated post error: {ex}")
         ok = False

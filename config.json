@@ -77,11 +77,14 @@
       "idle_refresh_min": 0
     },
     "elim_posts": {
-      "note": "When a manager is officially eliminated: ONE dramatic-but-kind post each (never bunched, 15+ min apart), at hour_uk the next day, tagging them (discord_users: Sleeper display name -> Discord user id; names not listed are bolded without a ping). class_watch is the '2027 CLASS WATCH' text on the card (**bold** works) - edit freely.",
+      "mention_role_id": "1410731373425197250",
+      "note": "When a manager is officially eliminated, or knocked out of the playoffs (lost a playoff game): ONE dramatic-but-kind post each team per season (never bunched, 15+ min apart), at the first hour_uk after it happens; the role (mention_role_id) is pinged first, then the manager, tagging them (discord_users: Sleeper display name -> Discord user id; names not listed are bolded without a ping). class_watch is the '2027 CLASS WATCH' text on the card (**bold** works) - edit freely.",
       "enabled": true,
       "hour_uk": 12,
       "discord_users": {
-        "TheFranchiseNBA": "825055416051433553"
+        "TheFranchiseNBA": "825055416051433553",
+        "astone02": "446151970949169152",
+        "808sAndChill": "223073225012281345"
       },
       "class_watch": "Early 2027 boards are led by Ohio State WR **Jeremiah Smith**, the consensus 1.01, with Indiana WR **Charlie Becker** also rated highly. In a 1-QB league, QBs like Arch Manning and Dante Moore slide down the board, so a top pick should land an elite pass-catcher."
     }
