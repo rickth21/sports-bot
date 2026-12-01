@@ -13891,14 +13891,28 @@ def elim_data(sport, rid, settings=None, ko=None):
                     gone.append({"rd": rd, "to": o})
         own.sort(key=lambda p: (p["rd"], p["orig"] != rid, p["slot"] or 99))
         picks[yr] = {"own": own, "gone": gone}
-    pts = {}
+    pts, games, wk_scores = {}, [], []
     for wk in range(1, max(week, 0) + 1):
         try:
+            by = {}
             for m in fetch_url(f"{SLEEPER}/league/{lid}/matchups/{wk}", tries=2) or []:
                 for pid, v in (m.get("players_points") or {}).items():
                     pts[pid] = pts.get(pid, 0.0) + float(v or 0)
+                if wk <= reg and m.get("matchup_id"):
+                    by.setdefault(m["matchup_id"], []).append((m["roster_id"], float(m.get("points") or 0)))
+            for pair in by.values():
+                if len(pair) != 2:
+                    continue
+                for (a, pa), (b, pb) in (pair, pair[::-1]):
+                    wk_scores.append((pa, a, wk))
+                    if a == rid:
+                        games.append({"wk": wk, "me": pa, "opp": pb, "opp_rid": b})
         except Exception:  # noqa: BLE001
             continue
+    pfs = {r: (rec.get(r) or {}).get("pf", 0.0) for r in rids}
+    pas = {r: (rec.get(r) or {}).get("pa", 0.0) for r in rids}
+    pf_rank = sorted(rids, key=lambda r: -pfs[r]).index(rid) + 1 if rid in pfs else None
+    pa_rank = sorted(rids, key=lambda r: -pas[r]).index(rid) + 1 if rid in pas else None
     avg_age = {}
     for r, pe in people.items():
         ages = [a for a in (_elim_age(players.get(pid) or {}) for pid in pe["players"]
@@ -13915,6 +13929,9 @@ def elim_data(sport, rid, settings=None, ko=None):
             young.append({"pid": pid, "name": p.get("full_name") or pid, "pos": p["position"], "age": int(a),
                           "pts": round(pts.get(pid, 0.0), 1)})
     young.sort(key=lambda x: -x["pts"])
+    mvp = max(((pid, pts.get(pid, 0.0)) for pid in me.get("players") or []), key=lambda x: x[1], default=(None, 0))
+    mvp = {"name": (players.get(mvp[0]) or {}).get("full_name") or "", "pos": (players.get(mvp[0]) or {}).get("position") or "",
+           "pts": mvp[1]} if mvp[0] else None
     room_n = {"QB": 1, "RB": 2, "WR": 3, "TE": 1}
     room = {}
     for r, pe in people.items():
@@ -13928,12 +13945,32 @@ def elim_data(sport, rid, settings=None, ko=None):
             "manager": me.get("manager", "?"), "avatar": me.get("avatar"), "team_name": me.get("team_name") or "",
             "w": int(r0.get("w", me.get("w", 0))), "l": int(r0.get("l", me.get("l", 0))), "t": int(r0.get("t", 0)),
             "pf": float(r0.get("pf", me.get("pf", 0.0))), "place": len(rids) - asc.index(rid) if rid in asc else None,
-            "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "rooms": rooms, "avg_age": avg_age.get(rid),
+            "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "rooms": rooms, "games": sorted(games, key=lambda g: g["wk"]), "wk_scores": wk_scores,
+            "pf_rank": pf_rank, "pa_rank": pa_rank, "mvp": mvp, "avg_age": avg_age.get(rid),
             "age_rank": age_rank.get(rid), "names": {r: people[r]["manager"] for r in people},
             "status": (status.get(rid) or {}).get("status"), "ko": ko}
 
 
 def _elim_verdict(d):
+    yg = [p for p in d["young"] if p["pts"] >= 40]
+    firsts = sum(1 for p in d["picks"][d["nxt"]]["own"] if p["rd"] == 1)
+    ar = d.get("age_rank")
+    sn = lambda p: f"{short_name(p['name'])} ({p['age']})"  # noqa: E731
+    if len(yg) >= 2:
+        a, b = yg[0], yg[1]
+        t = f"{sn(a)} and {sn(b)} put up {a['pts'] + b['pts']:.0f} pts between them this year."
+    elif yg:
+        t = f"{sn(yg[0])} is the one to build around: {yg[0]['pts']:.0f} pts already."
+    else:
+        t = "No under-26 producers yet, so the picks carry this rebuild."
+    if firsts >= 2:
+        t += f" {firsts} firsts in {d['nxt']} add to it."
+    elif ar and ar <= 3:
+        t += f" Only {ar - 1} roster{'s' if ar != 2 else ''} in the league {'are' if ar != 2 else 'is'} younger." if ar > 1 else " The youngest roster in the league."
+    return t
+
+
+def _elim_verdict_old(d):
     firsts = sum(1 for p in d["picks"][d["nxt"]]["own"] if p["rd"] == 1)
     total = len(d["picks"][d["nxt"]]["own"])
     ar, n = d.get("age_rank"), d["n_teams"]
@@ -13960,16 +13997,101 @@ def _ko_round(ko):
     return "THE FINAL" if ko["round"] >= ko.get("rounds", 99) else f"ROUND {ko['round']}"
 
 
-def _elim_story(d):
-    ko = d.get("ko")
-    if not ko:
-        return f"The {d['season']} run ends here. Heads up though: the <b>{d['nxt']} draft</b> is about to be very kind to you."
-    where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
-    return f"A playoff run that ended {where}. Proud season, and the <b>{d['nxt']} draft</b> reloads the roster."
-
-
 def _pick_txt(rd, slot):
     return f"{rd}.{slot:02d}" if slot else f"R{rd}"
+
+
+def _elim_facts(d):
+    """This team's own season, as (weight, card sentence, message sentence), most telling first."""
+    names, n = d["names"], d["n_teams"]
+    G = [g for g in d.get("games") or [] if g["me"] or g["opp"]]
+    out = []
+    losses = [g for g in G if g["me"] < g["opp"]]
+    close = [g for g in losses if g["opp"] - g["me"] < 10]
+    if len(close) >= 2:
+        out.append((3 + len(close), f"<b>{len(close)}</b> of your {len(losses)} losses came by under 10 points: closer than {d['w']}-{d['l']} looks.",
+                    f"{len(close)} of those {len(losses)} losses were by under 10"))
+    if d.get("pa_rank") and d["pa_rank"] <= 4:
+        more = d["pa_rank"] - 1
+        out.append((6.5 - d["pa_rank"], ("<b>Nobody</b> faced more points this year" if not more else
+                                       f"Only <b>{more}</b> team{'s' if more != 1 else ''} faced more points")
+                    + ": the schedule did you no favours.", "the schedule threw the most points in the league at you" if not more
+                    else f"only {more} team{'s' if more != 1 else ''} faced more points"))
+    if d.get("pf_rank") and d.get("place") and d["place"] - d["pf_rank"] >= 3:
+        out.append((d["place"] - d["pf_rank"], f"<b>{_ord(d['pf_rank'])}</b> in points scored: the roster is better than {_ord(d['place'])} place.",
+                    f"{_ord(d['pf_rank'])} in points scored, so the roster's better than the table says"))
+    run = best_run = 0
+    end = None
+    for g in G:
+        run = run + 1 if g["me"] < g["opp"] else 0
+        if run > best_run:
+            best_run, end = run, g["wk"]
+    if best_run >= 4:
+        a_, k_ = end - best_run + 1, (int(d["rid"]) + 1) % 3
+        out.append((best_run, [f"A <b>{best_run}-game</b> losing run (weeks {a_}–{end}) did the damage.",
+                               f"Weeks {a_}–{end} were the killer: <b>{best_run}</b> straight defeats.",
+                               f"<b>{best_run}</b> losses in a row from week {a_} sank the season."][k_],
+                    [f"that {best_run}-game losing run in weeks {a_}–{end} hurt",
+                     f"weeks {a_}–{end} and {best_run} straight defeats did the damage",
+                     f"{best_run} losses in a row from week {a_} sank it"][k_]))
+    mine = [x for x in d.get("wk_scores") or [] if x[1] == d["rid"]]
+    allw = d.get("wk_scores") or []
+    if mine and allw:
+        top = max(mine)
+        if top[0] >= max(allw)[0] - 0.01:
+            out.append((7, f"Your <b>{top[0]:.1f}</b> in week {top[2]} is still the league's best score of the year.",
+                        f"your {top[0]:.1f} in week {top[2]} is still the league's top score"))
+    wins = [g for g in G if g["me"] > g["opp"]]
+    if wins:
+        bw = max(wins, key=lambda g: g["me"] - g["opp"])
+        if bw["me"] - bw["opp"] >= 40:
+            out.append((2, f"Highlight: the <b>{bw['me'] - bw['opp']:.0f}-point</b> win over {H_esc(names.get(bw['opp_rid'], '?'))} in week {bw['wk']}.",
+                        f"that {bw['me'] - bw['opp']:.0f}-point demolition of {names.get(bw['opp_rid'], '?')} in week {bw['wk']} still counts"))
+    if mine:
+        hi = max(mine)
+        if not any("league's best score" in o[1] for o in out):
+            out.append((1.5, f"Season high: <b>{hi[0]:.1f}</b> in week {hi[2]}.", f"that {hi[0]:.1f} in week {hi[2]} showed what this team can do"))
+    mv = d.get("mvp")
+    if mv and mv["pts"] > 0:
+        out.append((1, f"<b>{H_esc(mv['name'])}</b> carried the load with {mv['pts']:.0f} pts.",
+                    f"{mv['name']} gave you {mv['pts']:.0f} pts, keep building around him"))
+    out.sort(key=lambda x: -x[0])
+    return out
+
+
+def _elim_k(d):
+    return int(d["rid"])                                  # roster id: neighbours in the league get different wording
+
+
+def H_esc(t):
+    import html as H
+    return H.escape(str(t))
+
+
+def _elim_sealer(d):
+    """The loss that made it official (their last game of the weeks counted)."""
+    G = [g for g in d.get("games") or [] if g["wk"] == d["week"]]
+    return G[0] if G else None
+
+
+def _elim_story(d):
+    ko = d.get("ko")
+    if ko:
+        where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
+        return f"A playoff run that ended {where}. Proud season, and the <b>{d['nxt']} draft</b> reloads the roster."
+    g, facts = _elim_sealer(d), _elim_facts(d)
+    bits = []
+    if g and g["me"] < g["opp"]:
+        bits.append(f"Week {g['wk']}'s <b>{g['me']:.1f}–{g['opp']:.1f}</b> loss to {H_esc(d['names'].get(g['opp_rid'], '?'))} made it official.")
+    elif g:
+        sc, o, w = f"<b>{g['me']:.1f}–{g['opp']:.1f}</b>", H_esc(d["names"].get(g["opp_rid"], "?")), g["wk"]
+        opts = [f"Even a {sc} win over {o} in week {w} couldn't keep you alive.",
+                f"You beat {o} {sc} in week {w} and still went out: other results did it.",
+                f"Week {w}'s {sc} win over {o} came too late."]
+        bits.append(opts[_elim_k(d) % len(opts)])
+    if facts:
+        bits.append(facts[0][1])
+    return " ".join(bits) or f"The {d['season']} run ends here. The <b>{d['nxt']} draft</b> is where it turns."
 
 
 def _elim_class_watch(d):
@@ -14105,7 +14227,18 @@ def elim_content(d):
         where = "in the final" if ko["round"] >= ko.get("rounds", 99) else f"in round {ko['round']} of the playoffs"
         line = f"{pings} It's over for {d['season']}. Knocked out {where}, but what a season 🏈"
     else:
-        line = f"{pings} It's over for {d['season']}. Chin up: your war room opens early this year 🧠"
+        g, facts = _elim_sealer(d), _elim_facts(d)
+        opp = d["names"].get(g["opp_rid"], "?") if g else ""
+        k = _elim_k(d)
+        sc = f"{g['me']:.1f}–{g['opp']:.1f}" if g else ""
+        sealed = ("the math caught up" if not g else f"the week {g['wk']} loss to {opp} sealed it" if g["me"] < g["opp"]
+                  else [f"even beating {opp} {sc} in week {g['wk']} couldn't save it",
+                        f"you beat {opp} {sc} in week {g['wk']} and still went out",
+                        f"that {sc} win over {opp} in week {g['wk']} came too late"][k % 3])
+        closer = ["Chin up, the war room opens early 🧠", "Next year starts now 🔨", "The 2027 draft is yours to win 🎯",
+                  "Reload and come back swinging 💪"][k % 4]
+        extra = (f" {facts[0][2][:1].upper()}{facts[0][2][1:]}. {closer}" if facts else f" {closer}")
+        line = f"{pings} It's over for {d['season']}: {sealed}.{extra}"
     own = d["picks"][d["nxt"]]["own"]
     best = min(own, key=lambda p: (p["rd"], p["slot"] or 99)) if own else None
     if best and best["slot"]:
