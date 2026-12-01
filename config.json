@@ -86,6 +86,15 @@
         "astone02": "446151970949169152",
         "808sAndChill": "223073225012281345"
       },
+      "board": [
+        {"name": "Jeremiah Smith", "pos": "WR", "school": "Ohio State"},
+        {"name": "Ryan Williams", "pos": "WR", "school": "Alabama"},
+        {"name": "Cam Coleman", "pos": "WR", "school": "Texas"},
+        {"name": "Charlie Becker", "pos": "WR", "school": "Indiana"},
+        {"name": "Arch Manning", "pos": "QB", "school": "Texas"},
+        {"name": "Dante Moore", "pos": "QB", "school": "Oregon"}
+      ],
+      "board_note": "2027 prospects, best first for a 1-QB league. The class-watch strip names the one at each manager's projected first. Add RBs / TEs here and they're suggested to managers whose RB / TE room is among the weakest. class_watch below is the fallback text.",
       "class_watch": "Early 2027 boards are led by Ohio State WR **Jeremiah Smith**, the consensus 1.01, with Indiana WR **Charlie Becker** also rated highly. In a 1-QB league, QBs like Arch Manning and Dante Moore slide down the board, so a top pick should land an elite pass-catcher."
     }
   },

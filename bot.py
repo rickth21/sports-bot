@@ -13915,12 +13915,20 @@ def elim_data(sport, rid, settings=None, ko=None):
             young.append({"pid": pid, "name": p.get("full_name") or pid, "pos": p["position"], "age": int(a),
                           "pts": round(pts.get(pid, 0.0), 1)})
     young.sort(key=lambda x: -x["pts"])
+    room_n = {"QB": 1, "RB": 2, "WR": 3, "TE": 1}
+    room = {}
+    for r, pe in people.items():
+        for pos, k in room_n.items():
+            v = sorted((pts.get(pid, 0.0) for pid in pe["players"] if (players.get(pid) or {}).get("position") == pos), reverse=True)
+            room.setdefault(pos, {})[r] = sum(v[:k])
+    rooms = {pos: {"rank": sorted(v, key=lambda r: -v[r]).index(rid) + 1 if rid in v else None,
+                   "best": max(v.values()) if v else 0, "mine": v.get(rid, 0.0)} for pos, v in room.items()}
     r0 = rec.get(rid) or {}
     return {"sport": sport, "rid": rid, "season": season, "nxt": nxt, "week": reg, "rounds": rounds,
             "manager": me.get("manager", "?"), "avatar": me.get("avatar"), "team_name": me.get("team_name") or "",
             "w": int(r0.get("w", me.get("w", 0))), "l": int(r0.get("l", me.get("l", 0))), "t": int(r0.get("t", 0)),
             "pf": float(r0.get("pf", me.get("pf", 0.0))), "place": len(rids) - asc.index(rid) if rid in asc else None,
-            "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "avg_age": avg_age.get(rid),
+            "n_teams": len(rids), "slot": slot, "picks": picks, "young": young, "rooms": rooms, "avg_age": avg_age.get(rid),
             "age_rank": age_rank.get(rid), "names": {r: people[r]["manager"] for r in people},
             "status": (status.get(rid) or {}).get("status"), "ko": ko}
 
@@ -13962,6 +13970,59 @@ def _elim_story(d):
 
 def _pick_txt(rd, slot):
     return f"{rd}.{slot:02d}" if slot else f"R{rd}"
+
+
+def _elim_class_watch(d):
+    """Rick, 1 Dec: the class-watch strip was the same paragraph on every card; it should be about the person.
+    Built from their projected first, the prospects board (config elim_posts.board, best first, 1-QB order) and
+    their weakest position room. Falls back to the plain class_watch text."""
+    import zlib
+    cfg = _elim_cfg(d["sport"])
+    board = [b for b in (cfg.get("board") or []) if b.get("name") and b.get("pos")]
+    nxt, names = d["nxt"], d["names"]
+    firsts = sorted((p for p in d["picks"][nxt]["own"] if p["rd"] == 1 and p["slot"]), key=lambda p: p["slot"])
+    rooms = d.get("rooms") or {}
+    weak = max((pos for pos in ("RB", "WR", "TE") if (rooms.get(pos) or {}).get("rank")),
+               key=lambda pos: rooms[pos]["rank"], default=None)
+    wr_ = (rooms.get(weak) or {}).get("rank") if weak else None
+    n = d["n_teams"]
+    if not board or not firsts:
+        base = (cfg.get("class_watch") or "").strip()
+        if weak and wr_ and wr_ >= n - 3:
+            base += f" Your {weak} room ranks **{_ord(wr_)} of {n}** in points, so that's where the rebuild starts."
+        return base.strip()
+    k = zlib.crc32(f"{d['season']}-{d['rid']}".encode())
+    top = firsts[0]
+    pk = _pick_txt(1, top["slot"])
+    fit = [b for b in board if b["pos"] == weak] if weak else []
+    skill = [b for b in board if b["pos"] != "QB"]            # 1-QB league: the QBs slide past these picks
+    target = skill[top["slot"] - 1] if top["slot"] <= len(skill) else None   # on the board at that pick, if it goes to form
+    def who(b):
+        return f"{b.get('school', '').strip() + ' ' if b.get('school') else ''}{b['pos']} **{b['name']}**"
+    if top["slot"] <= 2:
+        opts = ([f"At **{pk}** you get first dibs on the {nxt} class: {who(skill[0])} or {who(skill[1])}."] if len(skill) > 1 and top["slot"] == 1
+                else [f"At **{pk}**, {who(skill[top['slot'] - 1])} should still be there if the board goes to form."] if len(skill) >= top["slot"] else [])
+        opts = opts or [f"**{pk}** puts the top of the {nxt} class in play."]
+    elif target:
+        opts = [f"At **{pk}**, {who(target)} is the name in range if the board goes to form.",
+                f"Picking **{pk}**, the early boards line up {who(target)} for you."]
+    else:
+        opts = [f"At **{pk}** the headline names will be gone, so it's a value pick: the best back or receiver left.",
+                f"**{pk}** is past the early-board stars, which is where dynasty drafts are really won."]
+    s1 = opts[k % len(opts)]
+    s2 = ""
+    if weak and wr_ and wr_ >= max(1, n - 4):
+        f0 = next((b for b in fit[top["slot"] - 1:] if b is not target), None) if weak != "WR" or not target else None
+        s2 = (f" Your {weak} room ranks **{_ord(wr_)} of {n}** in points"
+              + (f", so {who(f0)} is one to watch." if f0 else ", so that's the room to fix first."))
+    elif len(firsts) >= 2:
+        s2 = (f" The extra first (**{_pick_txt(1, firsts[1]['slot'])}** via {names.get(firsts[1]['orig'], '?')}) "
+              f"means two swings at a {nxt} starter.")
+    elif d.get("age_rank") and d["age_rank"] <= 4:
+        s2 = f" Already the {_ord(d['age_rank'])} youngest roster in the league, one more hit and this team takes off."
+    else:
+        s2 = " In a 1-QB league the QBs slide, so a top pick should land a pass-catcher or a feature back."
+    return (s1 + s2).strip()
 
 
 def elim_html(d):
@@ -14024,7 +14085,7 @@ def elim_html(d):
     outlook = (f"<div class='ep'><div class='k'>🌱 YOUNG CORE <span style='color:#7d879b;letter-spacing:.5px;font-size:14px'>"
                f"25 &amp; UNDER · PTS</span></div><div class='ycl'>{yc}</div>{agr}"
                f"<div class='vd2'>{H.escape(_elim_verdict(d))}</div></div>")
-    cw_txt = (_elim_cfg(sport).get("class_watch") or "").strip()
+    cw_txt = _elim_class_watch(d)
     cw = (f"<div class='cw'><div class='k disp'>{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small></div>"
           f"<div class='t'>{_md_inline(cw_txt)}</div></div>") if cw_txt else ""
     foot = (f"<div class='ef'><span>Projection: standings order (wins, then points for) — worst record picks first</span>"
@@ -14113,8 +14174,10 @@ def elim_anim(html_text):
     return _elim_anim_frames(html_text)
 
 
-def post_elim(sport, rid, settings=None, ko=None):
+def post_elim(sport, rid, settings=None, ko=None, week=None):
     d = elim_data(sport, rid, settings, ko)
+    if week:
+        d["week"] = int(week)                             # the week they went out (stays right on a later edit)
     html_text = elim_html(d)
     hook = NFL_HOOK if sport == "nfl" else NBA_HOOK
     content = elim_content(d)
@@ -14158,7 +14221,8 @@ def maybe_elim_posts(st):
                 def _add(r, why, ko=None):
                     if str(r) in store:                   # once per team per season, whatever the reason
                         return
-                    store[str(r)] = {"seen": now, "due": now if first else _elim_due(now, hour), "posted": None}
+                    store[str(r)] = {"seen": now, "due": now if first else _elim_due(now, hour), "posted": None,
+                                     "week": min(week, po - 1)}
                     if ko:
                         store[str(r)]["ko"] = ko
                     log(f"{sport} {why}: roster {r}, post due "
@@ -14197,12 +14261,13 @@ def maybe_elim_posts(st):
         return
     _, key, sport, r, e = min(due, key=lambda x: x[:4])
     try:
-        ok = post_elim(sport, int(r), ko=e.get("ko"))
+        ok = post_elim(sport, int(r), ko=e.get("ko"), week=e.get("week"))
     except Exception as ex:  # noqa: BLE001
         log(f"{sport} eliminated post error: {ex}")
         ok = False
     if ok:
         e["posted"] = now
+        e["msg"] = str(_LAST_MSG.get("id") or "")         # so the card can be edited later
         meta["last_post"] = now
         log(f"{sport} eliminated post sent for roster {r}")
     else:
