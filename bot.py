@@ -16241,6 +16241,22 @@ except Exception:  # noqa: BLE001
 
 SPORT_DOWN_MIN = 15
 _HEALTH = {}
+# Rick: #rick-only gets ONLY the NFL / NBA down + back messages, so they have their own webhook setting
+# (SPORT_ALERT_WEBHOOK_URL) and don't depend on the general alerts (ALERT_WEBHOOK_URL, switched off on 4 Dec).
+
+
+def _sport_alert(msg):
+    hook = os.environ.get("SPORT_ALERT_WEBHOOK_URL", "").strip() or ALERT_HOOK
+    if not hook or SILENT or DRY_RUN or CAPTURE is not None:
+        return False
+    _POSTER["name"] = "Donald 🩺"
+    try:
+        return bool(discord(hook, [], "alert", content=msg[:1900]))
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"sport alert not sent: {e}")
+        return False
+    finally:
+        _POSTER.clear()
 
 
 def _uk_hm(ts):
@@ -16252,8 +16268,8 @@ def _sport_ok(lg, src):
     h["ok"], h["src"] = time.time(), src
     if h.get("down"):
         mins = max(1, int((time.time() - h["down"]) / 60))
-        alert(f"✅ **{lg.upper()} is working again by itself**: back on {src} at {_uk_hm(time.time())} after "
-              f"{mins} min down. Nothing to fix.", key=f"sport-back:{lg}:{int(h['down'])}", every_h=0)
+        _sport_alert(f"✅ **{lg.upper()} is working again by itself**: back on {src} at {_uk_hm(time.time())} after "
+                     f"{mins} min down. Nothing to fix.")
         h["down"] = None
 
 
@@ -16282,17 +16298,17 @@ def _sport_watch():
             continue
         if time.time() - h["ok"] > SPORT_DOWN_MIN * 60:
             h["down"] = h["ok"]
-            alert(f"🚨 **{lg.upper()} is DOWN**: no {lg.upper()} scores since {_uk_hm(h['ok'])} (every source failing). "
-                  f"Open Claude and say \"fix the {lg.upper()} bot\".", key=f"sport-down:{lg}:{int(h['ok'])}", every_h=0)
+            _sport_alert(f"🚨 **{lg.upper()} is DOWN**: no {lg.upper()} scores since {_uk_hm(h['ok'])} (every source "
+                         f"failing). Open Claude and say \"fix the {lg.upper()} bot\".")
 
 
 def _sources_note():
     if _NET.get("announced") == "v1":
         return
-    _NET["announced"] = "v1"
-    alert("🌐 **Sources live.** NFL: ESPN → theScore → Sleeper. NBA: ESPN → theScore → LiveScore → Sleeper. "
-          "If one stops answering the next takes over by itself. I'll only post here if NFL or NBA goes down, "
-          "and again when it's back.", key="sources-live-v1", every_h=0)
+    if _sport_alert("🌐 **Sources live.** NFL: ESPN → theScore → Sleeper. NBA: ESPN → theScore → LiveScore → Sleeper. "
+                    "If one stops answering the next takes over by itself. I'll only post here if NFL or NBA goes "
+                    "down, and again when it's back."):
+        _NET["announced"] = "v1"
 
 
 _save_state_net = save_state
