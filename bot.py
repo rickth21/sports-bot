@@ -146,7 +146,7 @@ def _get_json(url, tries):
     last = None
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*",
+            req = urllib.request.Request(url, headers={"User-Agent": globals().get("NET_UA", "R21SportsBot/1.0"), "Accept": "application/json, text/plain, */*",
                                                        "Accept-Language": "en-GB,en;q=0.9"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 return json.loads(r.read().decode())
@@ -6533,9 +6533,10 @@ def _fetch_img(url):
     for i in range(3):
         try:
             import html as _h
-            req = urllib.request.Request(_h.unescape(url), headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(_h.unescape(url), headers={"User-Agent": NET_UA})
             with urllib.request.urlopen(req, timeout=8) as r:
                 body = r.read()
+                _net_count(_urlparse_net(url).hostname or "")
                 ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip()
             if body and len(body) > 100 and (ctype.startswith("image/") or url.lower().endswith(tuple(_IMG_EXT))):
                 data = body
@@ -10673,6 +10674,7 @@ def save_state(st):
         import threading
         threading.Thread(target=_hc_ping, args=(url,), daemon=True).start()     # never holds up a post
     return r
+
 
 
 # ===================================================================== main
@@ -14986,6 +14988,1325 @@ def _slp_edit_last(hook, pngs, names, content):
     rec["t"] = int(time.time())
     log("Sunday window: last update edited in place (nothing posted since)")
     return True
+
+
+# ===================================================================== polite fetching + back-up sources (4 Dec 2026)
+# ESPN refused the Oracle server from 2 Dec 17:45 UTC (HTTP 403 on every request), most likely because of how often we
+# asked: every 15 s during games, the same scoreboard fetched separately by several features, plus a second ESPN feed
+# per live game, and retries every few minutes after the block. Rick: "find a way to stop getting blocked … overhaul
+# that" and "always have 2 back up alternate working sources". So EVERY data request now goes through this one layer:
+#   * one request per URL per cycle: a shared cache whose lifetime follows the game (live 30-60 s, pre-game 15 min,
+#     finished = never again, schedules/players hours); every feature reads the cache
+#   * a per-host budget (steady rate + small burst + hourly cap) with a little random jitter
+#   * conditional requests (ETag / If-Modified-Since -> 304) and gzip
+#   * a refusal (403/429) benches that host for 2 h -> 6 h -> 24 h (5xx: 10 min -> 30 min -> 2 h); while benched it is
+#     not contacted at all, then probed once; #rick-only hears when a host is benched and when it's back
+#   * an honest User-Agent naming the bot
+#   * ESPN-shaped game data rebuilt from other sources when ESPN can't be used:
+#       NFL: ESPN -> theScore -> Sleeper           NBA: ESPN -> theScore -> Sleeper -> LiveScore
+#   * requests per host per hour in the log (and kept in state.json as net_hourly)
+# No getting round a block: no proxies, relays, IP changes or fake browser headers.
+
+import gzip as _gzip_net
+import random as _rnd_net
+from urllib.parse import urlparse as _urlparse_net
+
+NET_UA = "R21SportsBot/1.0 (+https://github.com/rickth21/sports-bot; fantasy league Discord bot)"
+# host -> (seconds per request on average, burst, hourly cap)
+HOST_RULES = {
+    "site.api.espn.com": (30, 4, 120), "site.web.api.espn.com": (20, 4, 150), "sports.core.api.espn.com": (40, 3, 60),
+    "cdn.espn.com": (30, 3, 90), "api.thescore.com": (12, 6, 240), "api.sleeper.app": (2, 20, 1200),
+    "api.sleeper.com": (2, 20, 1200), "prod-public-api.livescore.com": (30, 3, 90), "api.fantasycalc.com": (60, 2, 20),
+}
+NET_DEFAULT_RULE = (10, 4, 200)
+COOL_BLOCK = (2 * 3600, 6 * 3600, 24 * 3600)      # 403 / 429 / 451: they told us to go away
+COOL_ERROR = (10 * 60, 30 * 60, 2 * 3600)         # 5xx: their server is struggling
+ESPN_HOSTS = ("site.api.espn.com", "site.web.api.espn.com", "sports.core.api.espn.com", "cdn.espn.com")
+_NET = {"cache": {}, "host": {}, "count": {}, "n304": {}, "hist": [], "hour": None}
+
+
+class SourceDown(RuntimeError):
+    pass
+
+
+def _net_host(host):
+    rate, burst, cap = HOST_RULES.get(host, NET_DEFAULT_RULE)
+    h = _NET["host"].get(host)
+    if not h:
+        h = _NET["host"][host] = {"tokens": float(burst), "ts": time.time(), "cool_until": 0.0, "level": 0,
+                                  "rate": rate, "burst": burst, "cap": cap, "benched": False}
+    return h
+
+
+def _net_hour_roll():
+    """Every hour: one log line with requests per host, kept for state.json."""
+    hr = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:00")
+    if _NET["hour"] is None:
+        _NET["hour"] = hr
+    if hr == _NET["hour"]:
+        return
+    prev = _NET["hour"]
+    row = {h: n for (k, h), n in _NET["count"].items() if k == prev}
+    n304 = {h: n for (k, h), n in _NET["n304"].items() if k == prev}
+    if row:
+        txt = ", ".join(f"{h} {n}" + (f" ({n304[h]} unchanged)" if n304.get(h) else "")
+                        for h, n in sorted(row.items(), key=lambda x: -x[1]))
+        _log_plain(f"🌐 requests {prev[11:]}–{hr[11:]} UTC: {txt}")
+    _NET["hist"].append({"hour": prev, "req": row, "not_modified": n304})
+    del _NET["hist"][:-48]
+    for d in (_NET["count"], _NET["n304"]):
+        for k in [k for k in d if k[0] != hr]:
+            d.pop(k, None)
+    _NET["hour"] = hr
+
+
+def _net_count(host, not_modified=False):
+    _net_hour_roll()
+    k = (_NET["hour"], host)
+    _NET["count"][k] = _NET["count"].get(k, 0) + 1
+    if not_modified:
+        _NET["n304"][k] = _NET["n304"].get(k, 0) + 1
+
+
+def _net_bench(host, code):
+    h = _net_host(host)
+    table = COOL_BLOCK if code in (401, 403, 429, 451) else COOL_ERROR
+    secs = table[min(h["level"], len(table) - 1)]
+    h["level"] += 1
+    h["cool_until"] = time.time() + secs
+    was = h["benched"]
+    h["benched"] = True
+    span = f"{secs // 3600} h" if secs >= 3600 else f"{secs // 60} min"
+    _log_plain(f"🌐 {host} answered HTTP {code}: leaving it alone for {span}" + (" (again)" if was else ""))
+
+
+def _net_ok(host):
+    h = _net_host(host)
+    if h["benched"]:
+        h["benched"] = False
+        _log_plain(f"🌐 {host} is answering again")
+    h["level"] = 0
+
+
+def _net_get(url, ttl, fp=None, stale_ok=True, tries=2):
+    """JSON for url through the shared cache / budget / bench. ttl: seconds, or f(data) -> seconds.
+    fp: a fingerprint (e.g. the game's score); a cached copy with a different one counts as old."""
+    now = time.time()
+    ent = _NET["cache"].get(url)
+    if ent:
+        life = ttl(ent["data"]) if callable(ttl) else ttl
+        if now - ent["t"] < life and (fp is None or ent.get("fp") == fp):
+            return ent["data"]
+    host = _urlparse_net(url).hostname or ""
+    h = _net_host(host)
+    if h["cool_until"] > now:                         # benched: don't contact it at all
+        if ent and stale_ok:
+            return ent["data"]
+        raise SourceDown(f"{host} is benched for {int((h['cool_until'] - now) / 60)} more min")
+    h["tokens"] = min(h["burst"], h["tokens"] + (now - h["ts"]) / h["rate"])
+    h["ts"] = now
+    used = _NET["count"].get((_NET["hour"], host), 0)
+    if used >= h["cap"]:
+        if ent and stale_ok:
+            return ent["data"]
+        raise SourceDown(f"{host}: hourly budget used ({used})")
+    if os.environ.get("NET_TEST_FAST"):
+        h["tokens"] = max(h["tokens"], 1.0)
+    if h["tokens"] < 1:
+        wait = (1 - h["tokens"]) * h["rate"]
+        if ent and stale_ok:
+            return ent["data"]
+        if wait > 25:
+            raise SourceDown(f"{host}: over budget, next request in {int(wait)} s")
+        time.sleep(wait)
+        h["tokens"] = 1.0
+        h["ts"] = time.time()
+    h["tokens"] -= 1
+    if not os.environ.get("NET_TEST_FAST"):
+        time.sleep(_rnd_net.uniform(0.15, 0.9))       # jitter: never a machine-gun pattern
+    headers = {"User-Agent": NET_UA, "Accept": "application/json", "Accept-Encoding": "gzip"}
+    if ent and ent.get("etag"):
+        headers["If-None-Match"] = ent["etag"]
+    if ent and ent.get("lm"):
+        headers["If-Modified-Since"] = ent["lm"]
+    last = None
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as r:
+                body = r.read()
+                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    body = _gzip_net.decompress(body)
+                data = json.loads(body.decode() or "null")
+                _net_count(host)
+                _NET["cache"][url] = {"data": data, "t": time.time(), "fp": fp, "etag": r.headers.get("ETag"),
+                                      "lm": r.headers.get("Last-Modified")}
+                _net_ok(host)
+                return data
+        except urllib.error.HTTPError as e:
+            _net_count(host, not_modified=(e.code == 304))
+            if e.code == 304 and ent:
+                ent["t"], ent["fp"] = time.time(), fp
+                _net_ok(host)
+                return ent["data"]
+            last = e
+            if e.code in (401, 403, 429, 451) or e.code >= 500:
+                _net_bench(host, e.code)
+                if ent and stale_ok:
+                    return ent["data"]
+                raise SourceDown(f"{host}: HTTP {e.code}")
+            if e.code == 404:
+                break
+        except Exception as e:  # noqa: BLE001
+            last = e
+            _net_count(host)
+        if i + 1 < tries:
+            time.sleep(3)
+    if ent and stale_ok:
+        return ent["data"]
+    raise RuntimeError(f"{url}: {last}")
+
+
+def _net_prune():
+    """Keep the cache small: drop anything not used for 6 hours (finished games are kept until then)."""
+    cut = time.time() - 6 * 3600
+    for k in [k for k, v in _NET["cache"].items() if v["t"] < cut]:
+        _NET["cache"].pop(k, None)
+
+
+# ------------------------------------------------ cache lifetimes for the non-game sources
+
+def _sleeper_any_live():
+    return any(_ALT["live"].get(s) for s in ("nfl", "nba"))
+
+
+def _ttl_for(url):
+    u = url.lower()
+    if "sleeper" in u:
+        if "/players/" in u:
+            return 12 * 3600
+        if "/state/" in u:
+            return 600
+        if "/projections/" in u:
+            return 3600
+        if "/stats/" in u or "/matchups/" in u:
+            return 60 if _sleeper_any_live() else 600
+        if "/transactions/" in u:
+            return 300
+        if "/drafts" in u or "traded_picks" in u or "/winners_bracket" in u or "/losers_bracket" in u:
+            return 1800
+        if "/schedule/" in u or "/scores/" in u:
+            return 60 if _sleeper_any_live() else 900
+        return 300                                     # league, users, rosters
+    if "fantasycalc" in u:
+        return 6 * 3600
+    if "/roster" in u or "/gamelog" in u or "/athletes/" in u:
+        return 6 * 3600
+    return 120
+
+
+# ------------------------------------------------ ESPN-shaped data from the back-up sources
+
+ALT_TEAM = {"nfl":{"BUF":{"abbr":"BUF","id":"2","name":"Bills","displayName":"Buffalo Bills","shortDisplayName":"Bills","location":"Buffalo","color":"00338d","alternateColor":"d50a0a","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/buf.png"},"MIA":{"abbr":"MIA","id":"15","name":"Dolphins","displayName":"Miami Dolphins","shortDisplayName":"Dolphins","location":"Miami","color":"008e97","alternateColor":"fc4c02","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/mia.png"},"NE":{"abbr":"NE","id":"17","name":"Patriots","displayName":"New England Patriots","shortDisplayName":"Patriots","location":"New England","color":"002a5c","alternateColor":"c60c30","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/ne.png"},"NYJ":{"abbr":"NYJ","id":"20","name":"Jets","displayName":"New York Jets","shortDisplayName":"Jets","location":"New York","color":"115740","alternateColor":"ffffff","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/nyj.png"},"DEN":{"abbr":"DEN","id":"7","name":"Broncos","displayName":"Denver Broncos","shortDisplayName":"Broncos","location":"Denver","color":"0a2343","alternateColor":"fc4c02","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/den.png"},"KC":{"abbr":"KC","id":"12","name":"Chiefs","displayName":"Kansas City Chiefs","shortDisplayName":"Chiefs","location":"Kansas City","color":"e31837","alternateColor":"ffb612","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/kc.png"},"LV":{"abbr":"LV","id":"13","name":"Raiders","displayName":"Las Vegas Raiders","shortDisplayName":"Raiders","location":"Las Vegas","color":"000000","alternateColor":"a5acaf","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/lv.png"},"LAC":{"abbr":"LAC","id":"24","name":"Chargers","displayName":"Los Angeles Chargers","shortDisplayName":"Chargers","location":"Los Angeles","color":"0080c6","alternateColor":"ffc20e","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/lac.png"},"CIN":{"abbr":"CIN","id":"4","name":"Bengals","displayName":"Cincinnati Bengals","shortDisplayName":"Bengals","location":"Cincinnati","color":"fb4f14","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/cin.png"},"CLE":{"abbr":"CLE","id":"5","name":"Browns","displayName":"Cleveland Browns","shortDisplayName":"Browns","location":"Cleveland","color":"472a08","alternateColor":"ff3c00","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/cle.png"},"PIT":{"abbr":"PIT","id":"23","name":"Steelers","displayName":"Pittsburgh Steelers","shortDisplayName":"Steelers","location":"Pittsburgh","color":"000000","alternateColor":"ffb612","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/pit.png"},"BAL":{"abbr":"BAL","id":"33","name":"Ravens","displayName":"Baltimore Ravens","shortDisplayName":"Ravens","location":"Baltimore","color":"29126f","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/bal.png"},"HOU":{"abbr":"HOU","id":"34","name":"Texans","displayName":"Houston Texans","shortDisplayName":"Texans","location":"Houston","color":"021018","alternateColor":"eb0028","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/hou.png"},"TEN":{"abbr":"TEN","id":"10","name":"Titans","displayName":"Tennessee Titans","shortDisplayName":"Titans","location":"Tennessee","color":"4495d2","alternateColor":"001532","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/ten.png"},"IND":{"abbr":"IND","id":"11","name":"Colts","displayName":"Indianapolis Colts","shortDisplayName":"Colts","location":"Indianapolis","color":"003b75","alternateColor":"ffffff","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/ind.png"},"JAX":{"abbr":"JAX","id":"30","name":"Jaguars","displayName":"Jacksonville Jaguars","shortDisplayName":"Jaguars","location":"Jacksonville","color":"007487","alternateColor":"d7a22a","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/jax.png"},"DAL":{"abbr":"DAL","id":"6","name":"Cowboys","displayName":"Dallas Cowboys","shortDisplayName":"Cowboys","location":"Dallas","color":"002a5c","alternateColor":"b0b7bc","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/dal.png"},"NYG":{"abbr":"NYG","id":"19","name":"Giants","displayName":"New York Giants","shortDisplayName":"Giants","location":"New York","color":"003c7f","alternateColor":"c9243f","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/nyg.png"},"PHI":{"abbr":"PHI","id":"21","name":"Eagles","displayName":"Philadelphia Eagles","shortDisplayName":"Eagles","location":"Philadelphia","color":"06424d","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/phi.png"},"WSH":{"abbr":"WSH","id":"28","name":"Commanders","displayName":"Washington Commanders","shortDisplayName":"Commanders","location":"Washington","color":"5a1414","alternateColor":"ffb612","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/wsh.png"},"LAR":{"abbr":"LAR","id":"14","name":"Rams","displayName":"Los Angeles Rams","shortDisplayName":"Rams","location":"Los Angeles","color":"003594","alternateColor":"ffd100","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/lar.png"},"ARI":{"abbr":"ARI","id":"22","name":"Cardinals","displayName":"Arizona Cardinals","shortDisplayName":"Cardinals","location":"Arizona","color":"a40227","alternateColor":"ffffff","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/ari.png"},"SF":{"abbr":"SF","id":"25","name":"49ers","displayName":"San Francisco 49ers","shortDisplayName":"49ers","location":"San Francisco","color":"aa0000","alternateColor":"b3995d","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/sf.png"},"SEA":{"abbr":"SEA","id":"26","name":"Seahawks","displayName":"Seattle Seahawks","shortDisplayName":"Seahawks","location":"Seattle","color":"002a5c","alternateColor":"69be28","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/sea.png"},"CHI":{"abbr":"CHI","id":"3","name":"Bears","displayName":"Chicago Bears","shortDisplayName":"Bears","location":"Chicago","color":"0b1c3a","alternateColor":"e64100","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/chi.png"},"DET":{"abbr":"DET","id":"8","name":"Lions","displayName":"Detroit Lions","shortDisplayName":"Lions","location":"Detroit","color":"0076b6","alternateColor":"bbbbbb","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/det.png"},"GB":{"abbr":"GB","id":"9","name":"Packers","displayName":"Green Bay Packers","shortDisplayName":"Packers","location":"Green Bay","color":"204e32","alternateColor":"ffb612","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/gb.png"},"MIN":{"abbr":"MIN","id":"16","name":"Vikings","displayName":"Minnesota Vikings","shortDisplayName":"Vikings","location":"Minnesota","color":"4f2683","alternateColor":"ffc62f","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/min.png"},"ATL":{"abbr":"ATL","id":"1","name":"Falcons","displayName":"Atlanta Falcons","shortDisplayName":"Falcons","location":"Atlanta","color":"a71930","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/atl.png"},"NO":{"abbr":"NO","id":"18","name":"Saints","displayName":"New Orleans Saints","shortDisplayName":"Saints","location":"New Orleans","color":"d3bc8d","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/no.png"},"TB":{"abbr":"TB","id":"27","name":"Buccaneers","displayName":"Tampa Bay Buccaneers","shortDisplayName":"Buccaneers","location":"Tampa Bay","color":"bd1c36","alternateColor":"3e3a35","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/tb.png"},"CAR":{"abbr":"CAR","id":"29","name":"Panthers","displayName":"Carolina Panthers","shortDisplayName":"Panthers","location":"Carolina","color":"0085ca","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nfl/500/car.png"}},"nba":{"BOS":{"abbr":"BOS","id":"2","name":"Celtics","displayName":"Boston Celtics","shortDisplayName":"Celtics","location":"Boston","color":"008348","alternateColor":"ffffff","logo":"https://a.espncdn.com/i/teamlogos/nba/500/bos.png"},"BKN":{"abbr":"BKN","id":"17","name":"Nets","displayName":"Brooklyn Nets","shortDisplayName":"Nets","location":"Brooklyn","color":"000000","alternateColor":"ffffff","logo":"https://a.espncdn.com/i/teamlogos/nba/500/bkn.png"},"NYK":{"abbr":"NY","id":"18","name":"Knicks","displayName":"New York Knicks","shortDisplayName":"Knicks","location":"New York","color":"1d428a","alternateColor":"f58426","logo":"https://a.espncdn.com/i/teamlogos/nba/500/ny.png"},"PHI":{"abbr":"PHI","id":"20","name":"76ers","displayName":"Philadelphia 76ers","shortDisplayName":"76ers","location":"Philadelphia","color":"1d428a","alternateColor":"e01234","logo":"https://a.espncdn.com/i/teamlogos/nba/500/phi.png"},"TOR":{"abbr":"TOR","id":"28","name":"Raptors","displayName":"Toronto Raptors","shortDisplayName":"Raptors","location":"Toronto","color":"d91244","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nba/500/tor.png"},"CHI":{"abbr":"CHI","id":"4","name":"Bulls","displayName":"Chicago Bulls","shortDisplayName":"Bulls","location":"Chicago","color":"ce1141","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nba/500/chi.png"},"CLE":{"abbr":"CLE","id":"5","name":"Cavaliers","displayName":"Cleveland Cavaliers","shortDisplayName":"Cavaliers","location":"Cleveland","color":"860038","alternateColor":"bc945c","logo":"https://a.espncdn.com/i/teamlogos/nba/500/cle.png"},"DET":{"abbr":"DET","id":"8","name":"Pistons","displayName":"Detroit Pistons","shortDisplayName":"Pistons","location":"Detroit","color":"1d428a","alternateColor":"c8102e","logo":"https://a.espncdn.com/i/teamlogos/nba/500/det.png"},"IND":{"abbr":"IND","id":"11","name":"Pacers","displayName":"Indiana Pacers","shortDisplayName":"Pacers","location":"Indiana","color":"0c2340","alternateColor":"ffd520","logo":"https://a.espncdn.com/i/teamlogos/nba/500/ind.png"},"MIL":{"abbr":"MIL","id":"15","name":"Bucks","displayName":"Milwaukee Bucks","shortDisplayName":"Bucks","location":"Milwaukee","color":"00471b","alternateColor":"eee1c6","logo":"https://a.espncdn.com/i/teamlogos/nba/500/mil.png"},"ATL":{"abbr":"ATL","id":"1","name":"Hawks","displayName":"Atlanta Hawks","shortDisplayName":"Hawks","location":"Atlanta","color":"c8102e","alternateColor":"fdb927","logo":"https://a.espncdn.com/i/teamlogos/nba/500/atl.png"},"CHA":{"abbr":"CHA","id":"30","name":"Hornets","displayName":"Charlotte Hornets","shortDisplayName":"Hornets","location":"Charlotte","color":"008ca8","alternateColor":"1d1060","logo":"https://a.espncdn.com/i/teamlogos/nba/500/cha.png"},"MIA":{"abbr":"MIA","id":"14","name":"Heat","displayName":"Miami Heat","shortDisplayName":"Heat","location":"Miami","color":"98002e","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nba/500/mia.png"},"ORL":{"abbr":"ORL","id":"19","name":"Magic","displayName":"Orlando Magic","shortDisplayName":"Magic","location":"Orlando","color":"0150b5","alternateColor":"9ca0a3","logo":"https://a.espncdn.com/i/teamlogos/nba/500/orl.png"},"WSH":{"abbr":"WSH","id":"27","name":"Wizards","displayName":"Washington Wizards","shortDisplayName":"Wizards","location":"Washington","color":"e31837","alternateColor":"002b5c","logo":"https://a.espncdn.com/i/teamlogos/nba/500/wsh.png"},"GS":{"abbr":"GS","id":"9","name":"Warriors","displayName":"Golden State Warriors","shortDisplayName":"Warriors","location":"Golden State","color":"fdb927","alternateColor":"1d428a","logo":"https://a.espncdn.com/i/teamlogos/nba/500/gs.png"},"LAC":{"abbr":"LAC","id":"12","name":"Clippers","displayName":"LA Clippers","shortDisplayName":"Clippers","location":"LA","color":"12173f","alternateColor":"c8102e","logo":"https://a.espncdn.com/i/teamlogos/nba/500/lac.png"},"LAL":{"abbr":"LAL","id":"13","name":"Lakers","displayName":"Los Angeles Lakers","shortDisplayName":"Lakers","location":"Los Angeles","color":"552583","alternateColor":"fdb927","logo":"https://a.espncdn.com/i/teamlogos/nba/500/lal.png"},"PHX":{"abbr":"PHX","id":"21","name":"Suns","displayName":"Phoenix Suns","shortDisplayName":"Suns","location":"Phoenix","color":"29127a","alternateColor":"e56020","logo":"https://a.espncdn.com/i/teamlogos/nba/500/phx.png"},"SAC":{"abbr":"SAC","id":"23","name":"Kings","displayName":"Sacramento Kings","shortDisplayName":"Kings","location":"Sacramento","color":"5a2d81","alternateColor":"6a7a82","logo":"https://a.espncdn.com/i/teamlogos/nba/500/sac.png"},"DAL":{"abbr":"DAL","id":"6","name":"Mavericks","displayName":"Dallas Mavericks","shortDisplayName":"Mavericks","location":"Dallas","color":"0064b1","alternateColor":"bbc4ca","logo":"https://a.espncdn.com/i/teamlogos/nba/500/dal.png"},"HOU":{"abbr":"HOU","id":"10","name":"Rockets","displayName":"Houston Rockets","shortDisplayName":"Rockets","location":"Houston","color":"ce0e2d","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nba/500/hou.png"},"MEM":{"abbr":"MEM","id":"29","name":"Grizzlies","displayName":"Memphis Grizzlies","shortDisplayName":"Grizzlies","location":"Memphis","color":"5d76a9","alternateColor":"12173f","logo":"https://a.espncdn.com/i/teamlogos/nba/500/mem.png"},"NOP":{"abbr":"NO","id":"3","name":"Pelicans","displayName":"New Orleans Pelicans","shortDisplayName":"Pelicans","location":"New Orleans","color":"0a2240","alternateColor":"b4975a","logo":"https://a.espncdn.com/i/teamlogos/nba/500/no.png"},"SAS":{"abbr":"SA","id":"24","name":"Spurs","displayName":"San Antonio Spurs","shortDisplayName":"Spurs","location":"San Antonio","color":"000000","alternateColor":"c4ced4","logo":"https://a.espncdn.com/i/teamlogos/nba/500/sa.png"},"DEN":{"abbr":"DEN","id":"7","name":"Nuggets","displayName":"Denver Nuggets","shortDisplayName":"Nuggets","location":"Denver","color":"0e2240","alternateColor":"fec524","logo":"https://a.espncdn.com/i/teamlogos/nba/500/den.png"},"MIN":{"abbr":"MIN","id":"16","name":"Timberwolves","displayName":"Minnesota Timberwolves","shortDisplayName":"Timberwolves","location":"Minnesota","color":"266092","alternateColor":"79bc43","logo":"https://a.espncdn.com/i/teamlogos/nba/500/min.png"},"OKC":{"abbr":"OKC","id":"25","name":"Thunder","displayName":"Oklahoma City Thunder","shortDisplayName":"Thunder","location":"Oklahoma City","color":"007ac1","alternateColor":"ef3b24","logo":"https://a.espncdn.com/i/teamlogos/nba/500/okc.png"},"POR":{"abbr":"POR","id":"22","name":"Trail Blazers","displayName":"Portland Trail Blazers","shortDisplayName":"Trail Blazers","location":"Portland","color":"e03a3e","alternateColor":"000000","logo":"https://a.espncdn.com/i/teamlogos/nba/500/por.png"},"UTA":{"abbr":"UTAH","id":"26","name":"Jazz","displayName":"Utah Jazz","shortDisplayName":"Jazz","location":"Utah","color":"4e008e","alternateColor":"79a3dc","logo":"https://a.espncdn.com/i/teamlogos/nba/500/utah.png"}}}     # theScore code -> ESPN team details (both team lists matched by name on 4 Dec 2026)
+THESCORE = "https://api.thescore.com"
+SLEEPER_V2 = "https://api.sleeper.com"
+LIVESCORE = "https://prod-public-api.livescore.com/v1/api/app"
+# games: one id per real game whichever source sees it first, so a source switch never looks like a new game
+_ALT = {"src": {}, "live": {}, "fp": {}, "games": {}, "by_key": {}, "by_native": {}, "ev": {}, "pos": {}, "loaded": False}
+ALT_ORDER = {"nfl": ["thescore", "espn", "sleeper"], "nba": ["thescore", "espn", "livescore", "sleeper"]}
+
+
+def _ord(n):
+    return {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}.get(int(n or 0), f"{n}th")
+
+
+def _clock_secs(clock):
+    try:
+        mm, ss = (clock or "0:00").split(":")
+        return int(mm) * 60 + float(ss)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _espn_status(state, period, clock, detail=""):
+    period = int(period or 0)
+    ot = period > 4
+    pname = ("OT" if period == 5 else f"{period - 4}OT") if ot else _ord(period)
+    if state == "pre":
+        t = {"id": "1", "name": "STATUS_SCHEDULED", "state": "pre", "completed": False, "description": "Scheduled",
+             "detail": detail or "Scheduled", "shortDetail": detail or "Scheduled"}
+    elif state == "post":
+        d = "Final" + (f"/{pname}" if ot else "")
+        t = {"id": "3", "name": "STATUS_FINAL", "state": "post", "completed": True, "description": "Final",
+             "detail": d, "shortDetail": d}
+    elif state == "half":
+        t = {"id": "23", "name": "STATUS_HALFTIME", "state": "in", "completed": False, "description": "Halftime",
+             "detail": "Halftime", "shortDetail": "Halftime"}
+    elif state == "end":
+        t = {"id": "22", "name": "STATUS_END_PERIOD", "state": "in", "completed": False, "description": "End of Period",
+             "detail": f"End of {pname}", "shortDetail": f"End of {pname}"}
+    else:
+        t = {"id": "2", "name": "STATUS_IN_PROGRESS", "state": "in", "completed": False, "description": "In Progress",
+             "detail": f"{clock} - {pname}" + ("" if ot else " Quarter"), "shortDetail": f"{clock} - {pname}"}
+    return {"clock": _clock_secs(clock), "displayClock": clock or "0:00", "period": period, "type": t}
+
+
+def _espn_team_info(lg, code):
+    """Any team code (theScore / Sleeper / ESPN) -> ESPN team details."""
+    m = ALT_TEAM.get(lg, {})
+    t = m.get(code)
+    if not t:
+        rev = {v["abbr"]: v for v in m.values()}
+        alias = {"WAS": "WSH", "GSW": "GS", "NYK": "NY", "NOP": "NO", "SAS": "SA", "UTA": "UTAH", "JAC": "JAX"}
+        t = rev.get(code) or rev.get(alias.get(code, ""))
+    if not t:
+        return {"abbr": code, "id": code, "name": code, "displayName": code, "shortDisplayName": code,
+                "location": code}
+    return t
+
+
+def _espn_competitor(lg, code, score, linescores=(), record=None, home=False):
+    t = _espn_team_info(lg, code)
+    ea = t["abbr"]
+    logo = t.get("logo") or f"https://a.espncdn.com/i/teamlogos/{lg}/500/{ea.lower()}.png"
+    team = {"id": str(t["id"]), "abbreviation": ea, "displayName": t["displayName"],
+            "shortDisplayName": t["shortDisplayName"], "name": t["name"], "location": t["location"],
+            "color": t.get("color") or "333333", "alternateColor": t.get("alternateColor") or "999999",
+            "logo": logo, "logos": [{"href": logo}]}
+    c = {"id": str(t["id"]), "homeAway": "home" if home else "away", "team": team, "score": str(int(score or 0)),
+         "linescores": [{"value": float(v or 0), "displayValue": str(int(v or 0))} for v in linescores]}
+    if record:
+        c["records"] = [{"name": "overall", "type": "total", "summary": record}]
+    return c
+
+
+def _espn_event(eid, date, away, home, status):
+    comp = {"id": eid, "date": date, "competitors": [away, home], "status": status, "broadcasts": [], "venue": {}}
+    if status["type"]["completed"]:
+        a, h = int(away["score"]), int(home["score"])
+        away["winner"], home["winner"] = a > h, h > a
+    an, hn = away["team"]["displayName"], home["team"]["displayName"]
+    return {"id": eid, "uid": f"alt:{eid}", "date": date, "name": f"{an} at {hn}",
+            "shortName": f"{away['team']['abbreviation']} @ {home['team']['abbreviation']}",
+            "competitions": [comp], "status": status, "links": []}
+
+
+def _iso(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _game_key(lg, ev):
+    away, home = teams_of(ev)
+    day = parse_time(ev["date"]).astimezone(ET).strftime("%Y-%m-%d")
+    return f"{lg}|{day}|{away['team']['abbreviation']}|{home['team']['abbreviation']}"
+
+
+def _register(lg, src, ev):
+    """Give the game one id for good: the first source's id. Later sources map onto it."""
+    native = str(ev["id"])
+    key = _game_key(lg, ev)
+    canon = _ALT["by_key"].get(key) or _ALT["by_native"].get(f"{src}:{native}")
+    if not canon:
+        canon = native
+        _ALT["games"][canon] = {"lg": lg, "key": key, "ids": {}, "first": src, "t": time.time()}
+        _ALT["by_key"][key] = canon
+    g = _ALT["games"].setdefault(canon, {"lg": lg, "key": key, "ids": {}, "first": src, "t": time.time()})
+    g["ids"][src] = native
+    g["t"] = time.time()
+    _ALT["by_native"][f"{src}:{native}"] = canon
+    ev["id"] = canon
+    ev["competitions"][0]["id"] = canon
+    _ALT["ev"][canon] = ev
+    away, home = teams_of(ev)
+    _ALT["fp"][canon] = (away["score"], home["score"], ev["status"]["period"], ev["status"]["type"]["state"],
+                         ev["status"]["type"]["name"])
+    return ev
+
+
+def _sb_ttl(d):
+    evs = (d or {}).get("events") or []
+    now = now_utc()
+    states = [((e.get("status") or {}).get("type") or {}).get("state") for e in evs]
+    if "in" in states:
+        return 30
+    try:
+        if any(s == "pre" and parse_time(e["date"]) - now < timedelta(minutes=20) for s, e in zip(states, evs)):
+            return 60
+    except Exception:  # noqa: BLE001
+        pass
+    return 900
+
+
+def _list_ttl(rows):
+    """theScore events list: same rule as a scoreboard."""
+    st = [(r.get("event_status") or r.get("status") or "") for r in (rows or [])]
+    if any(s not in ("pre_game", "final", "postponed", "cancelled", "canceled") for s in st):
+        return 30
+    try:
+        now = datetime.now(timezone.utc)
+        if any(s == "pre_game" and datetime.strptime(r["game_date"], "%a, %d %b %Y %H:%M:%S %z") - now
+               < timedelta(minutes=20) for s, r in zip(st, rows)):
+            return 60
+    except Exception:  # noqa: BLE001
+        pass
+    return 6 * 3600 if st and all(s == "final" for s in st) else 900
+
+
+def _qs(qs):
+    out = {}
+    for part in (qs or "").split("&"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k] = v
+    return out
+
+
+def _sleeper_state(lg):
+    return _net_get(f"{SLEEPER}/state/{lg}", 600)
+
+
+# ---------- theScore
+
+def _ts_event_espn(lg, e):
+    bs = e.get("box_score") or {}
+    pr = bs.get("progress") or {}
+    es = (e.get("event_status") or e.get("status") or "").lower()
+    label = (pr.get("clock_label") or "").lower()
+    period = pr.get("segment") or bs.get("segment_number") or 0
+    clock = pr.get("clock") or "0:00"
+    if es in ("pre_game", "delayed", "postponed", "cancelled", "canceled", "suspended", ""):
+        state = "pre"
+    elif es == "final":
+        state = "post"
+    elif "half" in label:
+        state = "half"
+    elif label.startswith("end"):
+        state = "end"
+    else:
+        state = "in"
+    ls = bs.get("line_scores") or {}
+    side = lambda k: [x.get("score") for x in sorted(ls.get(k) or [], key=lambda x: x.get("segment") or 0)]  # noqa: E731
+    sc = bs.get("score") or {}
+    score = lambda k: ((sc.get(k) or {}).get("score") if isinstance(sc.get(k), dict) else sc.get(k))  # noqa: E731
+    a_sc = score("away")
+    h_sc = score("home")
+    a_ls, h_ls = side("away"), side("home")
+    a_sc = a_sc if a_sc is not None else sum(int(v or 0) for v in a_ls)
+    h_sc = h_sc if h_sc is not None else sum(int(v or 0) for v in h_ls)
+    try:
+        date = _iso(datetime.strptime(e["game_date"], "%a, %d %b %Y %H:%M:%S %z"))
+    except Exception:  # noqa: BLE001
+        date = _iso(now_utc())
+    away = _espn_competitor(lg, e["away_team"]["abbreviation"], a_sc, a_ls if state != "pre" else ())
+    home = _espn_competitor(lg, e["home_team"]["abbreviation"], h_sc, h_ls if state != "pre" else (), home=True)
+    return _espn_event(str(e["id"]), date, away, home, _espn_status(state, period, clock, es.replace("_", " ").title()))
+
+
+def _ts_schedule_ids(lg, q):
+    sched = _net_get(f"{THESCORE}/{lg}/schedule", 6 * 3600)
+    rows = (sched or {}).get("current_season") or []
+    now = datetime.now(timezone.utc)
+    pd = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))  # noqa: E731
+    if lg == "nba":
+        day = q.get("dates")
+        day = f"{day[:4]}-{day[4:6]}-{day[6:8]}" if day else datetime.now(ET).strftime("%Y-%m-%d")
+        return [i for w in rows if w.get("id") == day for i in w.get("event_ids") or []], day
+    if q.get("week"):
+        lab = f"Week {int(q['week'])}"
+        return [i for w in rows if w.get("label") == lab and w.get("season_type") == "regular"
+                for i in w.get("event_ids") or []], None
+    if q.get("dates"):
+        d = q["dates"]
+        day = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+        t0 = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=ET)
+        ws = [w for w in rows if pd(w["start_date"]) <= t0 + timedelta(hours=30) and pd(w["end_date"]) >= t0]
+        return [i for w in ws for i in w.get("event_ids") or []], day
+    cur = [w for w in rows if pd(w["start_date"]) <= now <= pd(w["end_date"])]
+    if not cur:
+        cur = sorted([w for w in rows if pd(w["start_date"]) > now], key=lambda w: w["start_date"])[:1]
+    return [i for w in cur for i in w.get("event_ids") or []], None
+
+
+def _ts_events(lg, ids):
+    out = []
+    for i in range(0, len(ids), 15):
+        chunk = ",".join(str(x) for x in ids[i:i + 15])
+        out += _net_get(f"{THESCORE}/{lg}/events?id.in={chunk}", _list_ttl, stale_ok=False) or []
+    return out
+
+
+def sb_thescore(lg, q):
+    ids, day = _ts_schedule_ids(lg, q)
+    raws = _ts_events(lg, ids) if ids else []
+    tr = _ALT.setdefault("ts_raw", {})
+    for e in raws:
+        tr[str(e.get("id"))] = (time.time(), e)
+    evs = [_ts_event_espn(lg, e) for e in raws]
+    if day and lg == "nfl":
+        evs = [e for e in evs if parse_time(e["date"]).astimezone(ET).strftime("%Y-%m-%d") == day]
+    return {"events": sorted(evs, key=lambda e: e["date"]), "_source": "thescore"}
+
+
+# ---------- Sleeper
+
+def _sl_season_week(lg, q):
+    s = _sleeper_state(lg) or {}
+    season = str(s.get("season") or datetime.now(ET).year)
+    week = int(q.get("week") or s.get("display_week") or s.get("week") or 1)
+    return season, week
+
+
+def sb_sleeper(lg, q):
+    season, week = _sl_season_week(lg, q)
+    evs = []
+    if lg == "nfl":
+        rows = _net_get(f"{SLEEPER_V2}/scores/nfl/regular/{season}/{week}", _list_ttl_sleeper, stale_ok=False) or []
+        for g in rows:
+            m = g.get("metadata") or {}
+            st = (m.get("status") or g.get("status") or "").lower()
+            over, live = bool(m.get("is_over")), bool(m.get("is_in_progress"))
+            state = "post" if over or st in ("complete", "final") else ("in" if live or st == "in_progress" else "pre")
+            if state == "in" and m.get("is_halftime"):
+                state = "half"
+            qn = int(m.get("quarter_num") or 0) or (5 if m.get("is_overtime") else 0)
+            qs = lambda side: [m.get(f"{side}_score_quarter{i}") or 0 for i in range(1, 5)] + (  # noqa: E731
+                [m.get(f"{side}_score_overtime") or 0] if m.get("is_overtime") else [])
+            a_ls, h_ls = qs("away"), qs("home")
+            a = m.get("away_score") if m.get("away_score") is not None else sum(a_ls)
+            h = m.get("home_score") if m.get("home_score") is not None else sum(h_ls)
+            date = _iso(datetime.fromisoformat(m["date_time"]))
+            gid = "88" + str(m.get("game_key") or g.get("game_id"))
+            evs.append(_espn_event(gid, date,
+                                   _espn_competitor(lg, m.get("away_team"), a, a_ls if state != "pre" else (), m.get("away_record")),
+                                   _espn_competitor(lg, m.get("home_team"), h, h_ls if state != "pre" else (), m.get("home_record"), home=True),
+                                   _espn_status(state, qn, m.get("time_remaining") or "0:00")))
+        if q.get("dates"):
+            d = q["dates"]
+            day = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+            evs = [e for e in evs if parse_time(e["date"]).astimezone(ET).strftime("%Y-%m-%d") == day]
+    else:
+        d = q.get("dates")
+        day = f"{d[:4]}-{d[4:6]}-{d[6:8]}" if d else datetime.now(ET).strftime("%Y-%m-%d")
+        rows = _net_get(f"{SLEEPER_V2}/schedule/nba/regular/{season}", _list_ttl_sleeper, stale_ok=False) or []
+        for g in rows:
+            if str(g.get("date")) != day:
+                continue
+            st = (g.get("status") or "").lower()
+            state = "post" if st in ("complete", "final") else ("in" if st in ("in_progress", "live", "in_game") else "pre")
+            aw, hm = g.get("away") or {}, g.get("home") or {}
+            ls = lambda s: [x.get("points") or 0 for x in sorted(s.get("scoring") or [], key=lambda x: x.get("sequence") or 0)]  # noqa: E731
+            per = len(aw.get("scoring") or [])
+            start = g.get("start_time") or g.get("time")
+            try:
+                date = _iso(datetime.fromtimestamp(int(start) / 1000, timezone.utc)) if str(start).isdigit() else \
+                    _iso(datetime.fromisoformat(str(start)))
+            except Exception:  # noqa: BLE001
+                date = _iso(datetime.strptime(day, "%Y-%m-%d").replace(hour=19, tzinfo=ET))
+            evs.append(_espn_event("77" + str(g.get("game_id")), date,
+                                   _espn_competitor(lg, aw.get("team"), aw.get("points"), ls(aw) if state != "pre" else (), aw.get("record")),
+                                   _espn_competitor(lg, hm.get("team"), hm.get("points"), ls(hm) if state != "pre" else (), hm.get("record"), home=True),
+                                   _espn_status(state, per, "0:00")))
+    return {"events": sorted(evs, key=lambda e: e["date"]), "_source": "sleeper"}
+
+
+def _list_ttl_sleeper(rows):
+    txt = json.dumps(rows)[:400000]
+    if '"in_progress"' in txt or '"is_in_progress": true' in txt or '"in_game"' in txt:
+        return 30
+    return 900
+
+
+# ---------- LiveScore (NBA scores only, last resort)
+
+def sb_livescore(lg, q):
+    if lg != "nba":
+        raise SourceDown("LiveScore has no NFL")
+    d = q.get("dates") or datetime.now(ET).strftime("%Y%m%d")
+    out = []
+    for day in sorted({d, (datetime.strptime(d, "%Y%m%d") + timedelta(days=1)).strftime("%Y%m%d")}):
+        data = _net_get(f"{LIVESCORE}/date/basketball/{day}/0", lambda x: 30 if '"Eps": "Q' in json.dumps(x)[:300000] else 900,
+                        stale_ok=False) or {}
+        for stg in data.get("Stages") or []:
+            if (stg.get("Snm") or "").upper() != "NBA":
+                continue
+            for e in stg.get("Events") or []:
+                eps = (e.get("Eps") or "").upper()
+                state = "post" if eps in ("FT", "AOT", "AET") else ("pre" if eps in ("NS", "", "POSTP", "CANC") else
+                                                                   ("half" if eps == "HT" else "in"))
+                per = int(eps[1:]) if eps.startswith("Q") and eps[1:].isdigit() else (4 if state == "post" else 0)
+                try:
+                    start = datetime.strptime(str(e.get("Esd")), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+                except Exception:  # noqa: BLE001
+                    continue
+                if start.astimezone(ET).strftime("%Y%m%d") != d:
+                    continue
+                name = lambda t: ((t or [{}])[0].get("Nm") or "")  # noqa: E731
+                code = lambda nm: next((k for k, v in ALT_TEAM["nba"].items() if v["displayName"].lower() == nm.lower()
+                                        or v["name"].lower() == nm.split()[-1].lower()), nm[:3].upper())  # noqa: E731
+                # LiveScore lists the home team first in basketball
+                hm, aw = code(name(e.get("T1"))), code(name(e.get("T2")))
+                out.append(_espn_event("66" + str(e.get("Eid")), _iso(start),
+                                       _espn_competitor("nba", aw, e.get("Tr2") or 0),
+                                       _espn_competitor("nba", hm, e.get("Tr1") or 0, home=True),
+                                       _espn_status(state, per, "0:00")))
+    return {"events": sorted(out, key=lambda e: e["date"]), "_source": "livescore"}
+
+
+def _espn_routes_polite(url, kind):
+    rest = url.split("/apis/site/v2/sports/", 1)[1]
+    out = [(url, lambda j: j), ("https://site.web.api.espn.com/apis/site/v2/sports/" + rest, lambda j: j)]
+    m = re.match(r"([a-z]+)/([a-z]+)/(scoreboard|summary)(?:\?(.*))?$", rest)
+    if m:
+        lg, qs = m.group(2), m.group(4) or ""
+        if kind == "scoreboard":
+            out.append((f"https://cdn.espn.com/core/{lg}/scoreboard?xhr=1" + (f"&{qs}" if qs else ""),
+                        lambda j: j["content"]["sbData"]))
+        else:
+            ev = re.search(r"event=(\d+)", qs)
+            if ev:
+                out.append((f"https://cdn.espn.com/core/{lg}/game?xhr=1&gameId={ev.group(1)}",
+                            lambda j: j["gamepackageJSON"]))
+    return out
+
+
+def _espn_polite(url, kind, ttl, fp=None):
+    errs = []
+    for u, pick in _espn_routes_polite(url, kind):
+        try:
+            return pick(_net_get(u, ttl, fp=fp, stale_ok=False))
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{_urlparse_net(u).hostname}: {str(e)[:60]}")
+    raise SourceDown("; ".join(errs))
+
+
+def sb_espn(lg, q, url):
+    return _espn_polite(url, "scoreboard", _sb_ttl)
+
+
+SB_BUILD = {"espn": lambda lg, q, url: sb_espn(lg, q, url), "thescore": lambda lg, q, url: sb_thescore(lg, q),
+            "sleeper": lambda lg, q, url: sb_sleeper(lg, q), "livescore": lambda lg, q, url: sb_livescore(lg, q)}
+
+
+def _src_switch(lg, src, errs):
+    old = _ALT["src"].get(lg)
+    _ALT["src"][lg] = src
+    if old != src:
+        why = ("; ".join(errs))[:300]
+        _log_plain(f"🌐 {lg.upper()} games now come from {src}" + (f" ({why})" if why else ""))
+
+
+def scoreboard_chain(lg, qs, url):
+    order = list(ALT_ORDER[lg])
+    if os.environ.get("NET_ESPN_FIRST"):            # local test tools only (they use fixed ESPN game ids)
+        order.remove("espn")
+        order.insert(0, "espn")
+    sticky = _ALT["src"].get(lg)
+    if sticky and sticky != "espn" and _ALT["live"].get(lg):
+        order.remove(sticky)
+        order.insert(0, sticky)            # mid-game: stay on the source the games are being followed on
+    q = _qs(qs)
+    errs = []
+    for src in order:
+        try:
+            d = SB_BUILD[src](lg, q, url)
+            if not isinstance(d, dict) or not isinstance(d.get("events"), list):
+                raise RuntimeError("unexpected answer")
+            ln = _ALT.setdefault("last_n", {})
+            if not d["events"] and ln.get(url, (0, 0))[0] > 0 and time.time() - ln[url][1] < 24 * 3600 \
+                    and src != order[-1]:
+                raise RuntimeError("empty answer (it had games before)")
+            if d["events"]:
+                ln[url] = (len(d["events"]), time.time())
+            for ev in d["events"]:
+                _register(lg, src, ev)
+            now = time.time()
+            lu = _ALT.setdefault("lurl", {})
+            lu[url] = (now, lg, any(e["status"]["type"]["state"] == "in" for e in d["events"]))
+            _ALT["live"][lg] = any(v[2] for v in lu.values() if v[1] == lg and now - v[0] < 300)
+            _src_switch(lg, src, errs)
+            _sport_ok(lg, src)
+            return d
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{src}: {str(e)[:90]}")
+    raise RuntimeError(f"fetch failed: {url}: " + " | ".join(errs))
+
+
+# ---------- game detail (ESPN "summary") from the back-up sources
+
+def _espn_id_index(lg):
+    """(name_key, Sleeper team) -> (espn_id, position) from Sleeper's player list, so cards keep ESPN headshots and
+    league matching keeps working."""
+    k = f"idx:{lg}"
+    if k in _ALT and time.time() - _ALT[k][0] < 12 * 3600:
+        return _ALT[k][1]
+    idx = {}
+    for pid, p in (sleeper_players(lg) or {}).items():
+        nm = p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip()
+        if not nm:
+            continue
+        rec = (str(p.get("espn_id") or ""), p.get("position") or "", pid)
+        idx[(name_key(_ascii(nm)), (p.get("team") or "").upper())] = rec
+        idx.setdefault((name_key(_ascii(nm)), ""), rec)
+    _ALT[k] = (time.time(), idx)
+    return idx
+
+
+def _sl_code(lg, espn_abbr):
+    if lg == "nfl":
+        return SLEEPER_TEAM.get(espn_abbr, espn_abbr)
+    return globals().get("NBA_ESPN_TO_SLEEPER", {}).get(espn_abbr, espn_abbr)
+
+
+def _ascii(s):
+    import unicodedata
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
+
+
+def _athlete(lg, name, espn_abbr, fallback_id, headshot=""):
+    idx = _espn_id_index(lg)
+    nk = name_key(_ascii(name))
+    hit = idx.get((nk, _sl_code(lg, espn_abbr))) or idx.get((nk, ""))
+    aid = hit[0] if hit and hit[0] else f"x{fallback_id}"
+    if hit and hit[1]:
+        _ALT["pos"][aid] = hit[1]
+    if not headshot and hit and hit[0]:
+        headshot = f"https://a.espncdn.com/i/headshots/{lg}/players/full/{hit[0]}.png"
+    a = {"id": aid, "displayName": name, "shortName": name}
+    if headshot:
+        a["headshot"] = {"href": headshot}
+    return a
+
+
+_NFL_GROUPS = [
+    ("passing", ["completions/passingAttempts", "passingYards", "yardsPerPassAttempt", "passingTouchdowns",
+                 "interceptions", "sacks-sackYardsLost"],
+     lambda s: s["att"] > 0, lambda s: [f"{s['cmp']}/{s['att']}", s["pyd"], round(s["pyd"] / max(s["att"], 1), 1), s["ptd"],
+                                         s["pint"], f"{s['sk']}-{s['skyd']}"]),
+    ("rushing", ["rushingAttempts", "rushingYards", "yardsPerRushAttempt", "rushingTouchdowns", "longRushing"],
+     lambda s: s["ratt"] > 0, lambda s: [s["ratt"], s["ryd"], round(s["ryd"] / max(s["ratt"], 1), 1), s["rtd"], s["rlong"]]),
+    ("receiving", ["receptions", "receivingYards", "yardsPerReception", "receivingTouchdowns", "longReception",
+                   "receivingTargets"],
+     lambda s: s["rec"] > 0 or s["tgt"] > 0,
+     lambda s: [s["rec"], s["recyd"], round(s["recyd"] / max(s["rec"], 1), 1), s["rectd"], s["reclong"], s["tgt"]]),
+    ("fumbles", ["fumbles", "fumblesLost", "fumblesRecovered"], lambda s: s["fum"] > 0 or s["fuml"] > 0,
+     lambda s: [s["fum"], s["fuml"], 0]),
+    ("defensive", ["totalTackles", "soloTackles", "sacks", "tacklesForLoss", "passesDefended", "QBHits",
+                   "defensiveTouchdowns"],
+     lambda s: s["tkl"] > 0 or s["dsack"] > 0 or s["dtd"] > 0,
+     lambda s: [s["tkl"], s["solo"], s["dsack"], 0, s["pd"], 0, s["dtd"]]),
+    ("interceptions", ["interceptions", "interceptionYards", "interceptionTouchdowns"], lambda s: s["dint"] > 0,
+     lambda s: [s["dint"], s["dintyd"], s["dinttd"]]),
+    ("kickReturns", ["kickReturns", "kickReturnYards", "yardsPerKickReturn", "longKickReturn", "kickReturnTouchdowns"],
+     lambda s: s["kr"] > 0, lambda s: [s["kr"], s["kryd"], round(s["kryd"] / max(s["kr"], 1), 1), 0, s["krtd"]]),
+    ("puntReturns", ["puntReturns", "puntReturnYards", "yardsPerPuntReturn", "longPuntReturn", "puntReturnTouchdowns"],
+     lambda s: s["pr"] > 0, lambda s: [s["pr"], s["pryd"], round(s["pryd"] / max(s["pr"], 1), 1), 0, s["prtd"]]),
+    ("kicking", ["fieldGoalsMade/fieldGoalAttempts", "fieldGoalPct", "longFieldGoalMade", "extraPointsMade/extraPointAttempts",
+                 "totalKickingPoints"],
+     lambda s: s["fga"] > 0 or s["xpa"] > 0,
+     lambda s: [f"{s['fgm']}/{s['fga']}", round(100 * s["fgm"] / max(s["fga"], 1), 1), s["fglong"],
+                f"{s['xpm']}/{s['xpa']}", 3 * s["fgm"] + s["xpm"]]),
+]
+_NFL_KEYS = ("cmp att pyd ptd pint sk skyd ratt ryd rtd rlong rec tgt recyd rectd reclong fum fuml tkl solo dsack pd dtd "
+             "dint dintyd dinttd kr kryd krtd pr pryd prtd fgm fga fglong xpm xpa").split()
+
+
+def _nfl_box(team_rows):
+    """team_rows: [(espn team dict, [(athlete, stats dict with _NFL_KEYS)])] -> ESPN boxscore.players."""
+    out = []
+    for team, people in team_rows:
+        groups = []
+        for name, keys, use, vals in _NFL_GROUPS:
+            ath = [{"athlete": a, "stats": [str(v) for v in vals(s)]} for a, s in people if use(s)]
+            if ath:
+                groups.append({"name": name, "keys": keys, "labels": keys, "athletes": ath})
+        out.append({"team": team, "statistics": groups})
+    return out
+
+
+def _n(v):
+    try:
+        return int(float(v or 0))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _ts_nfl_stats(r):
+    g = lambda k: _n(r.get(k))  # noqa: E731
+    return {"cmp": g("passing_completions"), "att": g("passing_attempts"), "pyd": g("passing_yards"),
+            "ptd": g("passing_touchdowns"), "pint": g("passing_interceptions"), "sk": g("passing_sacks"),
+            "skyd": g("passing_yards_lost"), "ratt": g("rushing_attempts"), "ryd": g("rushing_yards"),
+            "rtd": g("rushing_touchdowns"), "rlong": g("rushing_yards_long"), "rec": g("receiving_receptions"),
+            "tgt": g("receiving_targets"), "recyd": g("receiving_yards"), "rectd": g("receiving_touchdowns"),
+            "reclong": g("receiving_yards_long"), "fum": g("fumbles"), "fuml": g("fumbles_lost"),
+            "tkl": g("defensive_tackles_total"), "solo": g("defensive_tackles"), "dsack": g("defensive_sacks"),
+            "pd": g("defensive_passes"), "dtd": g("defensive_touchdown_total"), "dint": g("interceptions"),
+            "dintyd": g("interceptions_yards"), "dinttd": g("interceptions_touchdowns"), "kr": g("kick_returns"),
+            "kryd": g("kick_return_yards"), "krtd": g("kick_return_touchdowns"), "pr": g("punt_returns"),
+            "pryd": g("punt_return_yards"), "prtd": g("punt_return_touchdowns"), "fgm": g("field_goals_made"),
+            "fga": g("field_goals_attempted"), "fglong": g("field_goals_long"),
+            "xpm": g("kicking_extra_points_made") or g("pat_made"),
+            "xpa": g("kicking_extra_points_attempted") or g("pat_attempted")}
+
+
+def _sl_nfl_stats(s):
+    g = lambda k: _n(s.get(k))  # noqa: E731
+    return {"cmp": g("pass_cmp"), "att": g("pass_att"), "pyd": g("pass_yd"), "ptd": g("pass_td"), "pint": g("pass_int"),
+            "sk": g("pass_sack"), "skyd": g("pass_sack_yds"), "ratt": g("rush_att"), "ryd": g("rush_yd"),
+            "rtd": g("rush_td"), "rlong": g("rush_lng"), "rec": g("rec"), "tgt": g("rec_tgt"), "recyd": g("rec_yd"),
+            "rectd": g("rec_td"), "reclong": g("rec_lng"), "fum": g("fum"), "fuml": g("fum_lost"),
+            "tkl": g("idp_tkl"), "solo": g("idp_tkl_solo"), "dsack": g("idp_sack"), "pd": g("idp_pass_def"),
+            "dtd": g("idp_def_td"), "dint": g("idp_int"), "dintyd": 0, "dinttd": 0, "kr": g("kr"),
+            "kryd": g("kr_yd"), "krtd": g("kr_td"), "pr": g("pr"), "pryd": g("pr_yd"), "prtd": g("pr_td"),
+            "fgm": g("fgm"), "fga": g("fga"), "fglong": g("fgm_lng"), "xpm": g("xpm"), "xpa": g("xpa")}
+
+
+def _header(ev):
+    c = ev["competitions"][0]
+    return {"id": ev["id"], "competitions": [{"id": ev["id"], "date": ev["date"], "competitors": c["competitors"],
+                                              "status": ev["status"]}]}
+
+
+_TS_TYPES = {"Made Field Goal": ("Field Goal Good", "FG"), "Sack": ("Sack", ""), "Penalty": ("Penalty", "PEN"),
+             "Kickoff": ("Kickoff", "K"), "Punt": ("Punt", "PUNT")}
+
+
+def _ts_play_type(rec):
+    pt = rec.get("play_type") or ""
+    d = (rec.get("details") or "").upper()
+    td = "TOUCHDOWN" in d
+    if "SAFETY" in d or pt == "Safety":
+        return "Safety", "SF"
+    if pt == "Pass":
+        if td:
+            return "Passing Touchdown", "TD"
+        if "INTERCEPTED" in d:
+            return "Pass Interception Return", "INT"
+        return ("Pass Incompletion", "") if "INCOMPLETE" in d else ("Pass Reception", "REC")
+    if pt == "Rush":
+        return ("Rushing Touchdown", "TD") if td else ("Rush", "RUSH")
+    if pt == "Interception":
+        return ("Interception Return Touchdown", "TD") if td else ("Pass Interception Return", "INT")
+    if "Fumble" in pt:
+        return ("Fumble Return Touchdown", "TD") if td else ("Fumble Recovery (Opponent)", "FUM")
+    if pt == "Missed Field Goal":
+        return ("Blocked Field Goal", "BFG") if "BLOCK" in d else ("Field Goal Missed", "FGM")
+    if pt == "Punt" and td:
+        return "Punt Return Touchdown", "TD"
+    if pt == "Punt" and "BLOCK" in d:
+        return "Blocked Punt", "BP"
+    if pt == "Kickoff" and td:
+        return "Kickoff Return Touchdown", "TD"
+    if td:
+        return f"{pt} Touchdown", "TD"
+    return _TS_TYPES.get(pt, (pt or "Play", ""))
+
+
+def _is_try(rec):
+    pt = (rec.get("play_type") or "").lower()
+    return "pat" in pt or "2pt" in pt or "two point" in pt or "extra point" in pt
+
+
+def _pname(rec, k):
+    return ((rec.get(k) or {}).get("full_name") or "").strip()
+
+
+_TS_NAMES = []
+
+
+def _full(nm):
+    """'T. Kelce' -> 'Travis Kelce', from the names in this game's box score."""
+    if not nm or not re.match(r"^[A-Z][A-Za-z]?\.", nm):
+        return nm
+    return next((x for x in _TS_NAMES if same_player_name(nm, x)), nm)
+
+
+def _ts_try_text(tr, before):
+    """theScore try play -> (ESPN-style bracket text, value, ok)."""
+    pt = (tr.get("play_type") or "").lower()
+    pts = (_n(tr.get("away_score_after")) + _n(tr.get("home_score_after"))) - before
+    ok = pts > 0
+    if "pat" in pt or "extra point" in pt:
+        k = _pname(tr, "player1") or "Kick"
+        return (f"{k} Kick" if ok else f"{k} PAT failed"), (1 if ok else 0), ok
+    d = tr.get("details") or ""
+    qb = _pname(tr, "player1")
+    if "pass" in pt:
+        m = re.search(r"Catch made by ([A-Z][\w.'\- ]+?)(?: for|\.|$)", d)
+        rcv = _pname(tr, "player2") or _full(m.group(1).strip() if m else "")
+        return ((f"{qb} Pass to {rcv} for Two-Point Conversion" if ok else "Two-Point Pass Conversion Failed"),
+                (2 if ok else 0), ok)
+    return ((f"{qb} Run for Two-Point Conversion" if ok else "Two-Point Run Conversion Failed"), (2 if ok else 0), ok)
+
+
+def _ts_td_words(rec, kind):
+    d = rec.get("details") or ""
+    m = re.search(r"for (\d+) yards?", d)
+    yds = int(m.group(1)) if m else abs(_n(rec.get("yards")))
+    p1, p2, p3 = _pname(rec, "player1"), _pname(rec, "player2"), _pname(rec, "player3")
+    if kind == "Passing Touchdown":
+        m2 = re.search(r"Catch made by ([A-Z][\w.'\- ]+?) for", d)
+        return f"{p2 or _full(m2.group(1) if m2 else 'Receiver')} {yds} Yd pass from {p1}"
+    if kind == "Rushing Touchdown":
+        return f"{p1} {yds} Yd Rush"
+    if kind == "Interception Return Touchdown":
+        return f"{p2 or p3 or p1} {yds} Yd Interception Return"
+    if kind == "Fumble Return Touchdown":
+        return f"{p2 or p3 or p1} {yds} Yd Fumble Recovery"
+    if kind == "Kickoff Return Touchdown":
+        return f"{p2 or p1} {yds} Yd Kickoff Return"
+    if kind == "Punt Return Touchdown":
+        return f"{p2 or p1} {yds} Yd Punt Return"
+    return f"{p1 or 'Team'} {yds} Yd {kind.replace(' Touchdown', '')}"
+
+
+def _ts_nfl_plays(e, pbp, ev):
+    """theScore play-by-play -> ESPN scoringPlays + drives."""
+    lg = "nfl"
+    uri2abbr = {e["away_team"]["api_uri"]: _espn_team_info(lg, e["away_team"]["abbreviation"])["abbr"],
+                e["home_team"]["api_uri"]: _espn_team_info(lg, e["home_team"]["abbreviation"])["abbr"]}
+    tinfo = lambda ab: {"abbreviation": ab, "id": str(_espn_team_info(lg, ab)["id"]),  # noqa: E731
+                        "displayName": _espn_team_info(lg, ab)["displayName"],
+                        "logo": f"https://a.espncdn.com/i/teamlogos/nfl/500/{ab.lower()}.png"}
+    recs = list(pbp or [])
+    scoring, drives, cur = [], [], None
+    for i, r in enumerate(recs):
+        if _is_try(r):
+            continue
+        ab = uri2abbr.get(r.get("team_uri") or r.get("possession") or "", "")
+        prog = r.get("progress") or {}
+        q, clk = int(r.get("quarter") or prog.get("segment") or 0), prog.get("clock") or "0:00"
+        a_b, h_b = _n(r.get("away_score_before")), _n(r.get("home_score_before"))
+        a_a, h_a = _n(r.get("away_score_after")), _n(r.get("home_score_after"))
+        ttext, tab = _ts_play_type(r)
+        scored = (a_a + h_a) > (a_b + h_b) or bool(r.get("is_scoring_play"))
+        play = {"id": str(r["id"]), "text": r.get("details") or "", "type": {"text": ttext, "abbreviation": tab},
+                "period": {"number": q}, "clock": {"displayValue": clk, "value": _clock_secs(clk)},
+                "awayScore": a_a, "homeScore": h_a, "scoringPlay": scored, "team": tinfo(ab) if ab else {},
+                "start": {"down": r.get("down"), "distance": r.get("distance"), "downDistanceText": r.get("header") or "",
+                          "possessionText": r.get("yardline") or ""},
+                "end": {"possessionText": r.get("end_yardline") or ""}, "statYardage": _n(r.get("yards"))}
+        if tab == "TD":                                 # fold the try into the touchdown, as ESPN does
+            tr = next((x for x in recs[i + 1:i + 4] if _is_try(x)), None)
+            pat = ""
+            if tr:
+                pat, val, ok = _ts_try_text(tr, a_a + h_a)
+                a_a, h_a = _n(tr.get("away_score_after")), _n(tr.get("home_score_after"))
+                play["pointAfterAttempt"] = {"id": str(tr["id"]), "value": val, "text": pat,
+                                             "abbreviation": "XP" if "kick" in pat.lower() or "pat" in pat.lower() else "2PT"}
+                play["awayScore"], play["homeScore"] = a_a, h_a
+            words = _ts_td_words(r, ttext) + (f" ({pat})" if pat else "")
+            scoring.append({"id": str(r["id"]), "type": {"id": "67", "text": ttext, "abbreviation": "TD"}, "text": words,
+                            "awayScore": a_a, "homeScore": h_a, "period": {"number": q},
+                            "clock": {"displayValue": clk, "value": _clock_secs(clk)}, "team": tinfo(ab) if ab else {},
+                            "scoringType": {"name": "touchdown", "displayName": "Touchdown", "abbreviation": "TD"}})
+        elif scored and tab == "FG":
+            m = re.search(r"(\d+) yard", r.get("details") or "")
+            yds = int(m.group(1)) if m else 0
+            scoring.append({"id": str(r["id"]), "type": {"id": "59", "text": "Field Goal Good", "abbreviation": "FG"},
+                            "text": f"{_pname(r, 'player1')} {yds} Yd Field Goal", "awayScore": a_a, "homeScore": h_a,
+                            "period": {"number": q}, "clock": {"displayValue": clk, "value": _clock_secs(clk)},
+                            "team": tinfo(ab) if ab else {},
+                            "scoringType": {"name": "field-goal", "displayName": "Field Goal", "abbreviation": "FG"}})
+        elif scored and ((a_a + h_a) - (a_b + h_b) == 2 or tab == "SF"):
+            scorer_side = "away" if a_a > a_b else "home"
+            sab = uri2abbr.get(e[f"{scorer_side}_team"]["api_uri"], ab)
+            scoring.append({"id": str(r["id"]), "type": {"id": "20", "text": "Safety", "abbreviation": "SF"},
+                            "text": f"{_pname(r, 'player2') or _pname(r, 'player1') or sab} Safety",
+                            "awayScore": a_a, "homeScore": h_a, "period": {"number": q},
+                            "clock": {"displayValue": clk, "value": _clock_secs(clk)}, "team": tinfo(sab),
+                            "scoringType": {"name": "safety", "displayName": "Safety", "abbreviation": "SF"}})
+        if ab and (cur is None or cur["team"]["abbreviation"] != ab or ttext in ("Kickoff",)):
+            cur = {"id": str(len(drives) + 1), "team": tinfo(ab), "plays": [], "description": "", "result": "",
+                   "shortDisplayResult": ""}
+            drives.append(cur)
+        if cur is not None:
+            cur["plays"].append(play)
+    for dv in drives:
+        n = len(dv["plays"])
+        yds = sum(p.get("statYardage") or 0 for p in dv["plays"] if p["type"]["text"] not in ("Kickoff", "Punt"))
+        last = dv["plays"][-1]["type"]["text"] if dv["plays"] else ""
+        res = ("TD" if "Touchdown" in last else "FG" if last == "Field Goal Good" else "MISSED FG" if "Field Goal" in last
+               else "PUNT" if last == "Punt" else "INT" if "Interception" in last else "FUMBLE" if "Fumble" in last
+               else "DOWNS" if last in ("Pass Incompletion", "Rush", "Pass Reception") and dv is not drives[-1] else "")
+        dv["description"] = f"{n} plays, {yds} yards"
+        dv["result"] = dv["shortDisplayResult"] = res
+    live = ev["status"]["type"]["state"] == "in"
+    return scoring, {"previous": drives[:-1] if live else drives, "current": drives[-1] if live and drives else None}
+
+
+def _nfl_live_games():
+    return sum(1 for c, g in _ALT["games"].items() if g.get("lg") == "nfl" and (_ALT["fp"].get(c) or ("",) * 4)[3] == "in")
+
+
+def _summary_ttl(canon):
+    """Finished: never again. Live: straight away when the score / quarter / state changes, else every 3 min
+    (10 min on a busy Sunday). Pre-game: 15 min."""
+    fp = _ALT["fp"].get(str(canon))
+    state = fp[3] if fp else "pre"
+    if state == "post":
+        return 24 * 3600, fp
+    if state == "in":
+        return (600 if _nfl_live_games() > 3 else 180), fp
+    return 900, fp
+
+
+def summary_thescore(lg, native, canon):
+    life, fp = _summary_ttl(canon)
+    raw = (_ALT.get("ts_raw") or {}).get(str(native))
+    e = raw[1] if raw and time.time() - raw[0] < 60 else \
+        _net_get(f"{THESCORE}/{lg}/events/{native}", life, fp=fp, stale_ok=False)
+    ev = _ts_event_espn(lg, e)
+    ev["id"] = canon
+    bs = e.get("box_score") or {}
+    rows = []
+    busy = lg == "nfl" and _nfl_live_games() > 3 and ev["status"]["type"]["state"] == "in"
+    if bs.get("id") and ev["status"]["type"]["state"] != "pre" and not busy:
+        rows = _net_get(f"{THESCORE}/{lg}/box_scores/{bs['id']}/player_records", life, fp=fp, stale_ok=False) or []
+    away, home = teams_of(ev)
+    side = {"away": away["team"], "home": home["team"]}
+    d = {"header": _header(ev), "boxscore": {"players": [], "teams": []}, "scoringPlays": [], "plays": [],
+         "winprobability": [], "pickcenter": [], "injuries": [], "_source": "thescore"}
+    people = {"away": [], "home": []}
+    for r in rows:
+        al = r.get("alignment") or ""
+        if al not in people:
+            continue
+        p = r.get("player") or {}
+        hs = ((p.get("headshots") or {}).get("w192xh192") or "")
+        a = _athlete(lg, p.get("full_name") or "", side[al]["abbreviation"], p.get("id"), hs if lg == "nba" else "")
+        if lg == "nfl" and (p.get("position_abbreviation") or "") and a["id"] not in _ALT["pos"]:
+            _ALT["pos"][a["id"]] = p.get("position_abbreviation")
+        people[al].append((a, r))
+    _TS_NAMES[:] = [a["displayName"] for k in people for a, _ in people[k]]
+    if lg == "nfl":
+        d["boxscore"]["players"] = _nfl_box([(side[k], [(a, _ts_nfl_stats(r)) for a, r in people[k]])
+                                             for k in ("away", "home")])
+        if busy:                                      # one Sleeper request covers every game's players
+            try:
+                d["boxscore"]["players"] = summary_sleeper("nfl", None, canon)["boxscore"]["players"]
+            except Exception as ex:  # noqa: BLE001
+                _log_plain(f"busy-Sunday stats from Sleeper failed, using theScore: {ex}")
+                rows = _net_get(f"{THESCORE}/nfl/box_scores/{bs['id']}/player_records", life, fp=fp, stale_ok=False) or []
+                people = {"away": [], "home": []}
+                for r in rows:
+                    al = r.get("alignment") or ""
+                    if al in people:
+                        p = r.get("player") or {}
+                        people[al].append((_athlete("nfl", p.get("full_name") or "", side[al]["abbreviation"], p.get("id")), r))
+                d["boxscore"]["players"] = _nfl_box([(side[k], [(a, _ts_nfl_stats(r)) for a, r in people[k]])
+                                                     for k in ("away", "home")])
+        if ev["status"]["type"]["state"] != "pre":
+            pbp = _net_get(f"{THESCORE}/nfl/events/{native}/play_by_play_records", life, fp=fp, stale_ok=False) or []
+            d["scoringPlays"], d["drives"] = _ts_nfl_plays(e, pbp, ev)
+    else:
+        keys = ["minutes", "points", "fieldGoalsMade-fieldGoalsAttempted", "threePointFieldGoalsMade-threePointFieldGoalsAttempted",
+                "freeThrowsMade-freeThrowsAttempted", "rebounds", "offensiveRebounds", "defensiveRebounds", "assists",
+                "turnovers", "steals", "blocks", "fouls", "plusMinus"]
+        for k in ("away", "home"):
+            ath = []
+            for a, r in people[k]:
+                g = lambda x: _n(r.get(x))  # noqa: E731
+                dnp = bool(r.get("dnp_type") or r.get("dnp_reason")) and not g("total_seconds")
+                ath.append({"athlete": a, "starter": bool(r.get("started_game")), "didNotPlay": dnp, "active": not dnp,
+                            "stats": [] if dnp else [str(g("minutes")), str(g("points")),
+                                                     f"{g('field_goals_made')}-{g('field_goals_attempted')}",
+                                                     f"{g('three_point_field_goals_made')}-{g('three_point_field_goals_attempted')}",
+                                                     f"{g('free_throws_made')}-{g('free_throws_attempted')}",
+                                                     str(g("rebounds_total")), str(g("rebounds_offensive")),
+                                                     str(g("rebounds_defensive")), str(g("assists")), str(g("turnovers")),
+                                                     str(g("steals")), str(g("blocked_shots")), str(g("personal_fouls")),
+                                                     str(g("plus_minus"))]})
+            d["boxscore"]["players"].append({"team": side[k], "statistics": [{"name": "", "keys": keys, "labels": keys,
+                                                                              "athletes": ath}]})
+    return d
+
+
+def summary_sleeper(lg, native, canon):
+    life, fp = _summary_ttl(canon)
+    ev = _ALT["ev"].get(str(canon))
+    if not ev:
+        raise RuntimeError("game not on a scoreboard yet")
+    away, home = teams_of(ev)
+    side = {_sl_code(lg, away["team"]["abbreviation"]): away["team"], _sl_code(lg, home["team"]["abbreviation"]): home["team"]}
+    d = {"header": _header(ev), "boxscore": {"players": [], "teams": []}, "scoringPlays": [], "plays": [],
+         "winprobability": [], "pickcenter": [], "injuries": [], "_source": "sleeper"}
+    players = sleeper_players(lg) or {}
+    people = {k: [] for k in side}
+    season, week = _sl_season_week(lg, {})
+    if lg == "nfl":
+        rows = _net_get(f"{SLEEPER}/stats/nfl/regular/{season}/{week}", life, fp=fp, stale_ok=False) or {}
+        for pid, s in rows.items():
+            p = players.get(pid) or {}
+            tm = (p.get("team") or "").upper()
+            if tm not in people or not (s.get("gp") or s.get("off_snp") or s.get("pass_att") or s.get("rush_att")
+                                        or s.get("rec_tgt") or s.get("fga") or s.get("xpa")):
+                continue
+            nm = p.get("full_name") or ""
+            a = {"id": str(p.get("espn_id") or f"x{pid}"), "displayName": nm, "shortName": nm}
+            if p.get("position"):
+                _ALT["pos"][a["id"]] = p["position"]
+            people[tm].append((a, _sl_nfl_stats(s)))
+        d["boxscore"]["players"] = _nfl_box([(side[k], people[k]) for k in side])
+    else:
+        rows = _net_get(f"{SLEEPER_V2}/stats/nba/{season}/{week}?season_type=regular", life, fp=fp, stale_ok=False) or []
+        day = parse_time(ev["date"]).astimezone(ET).strftime("%Y-%m-%d")
+        keys = ["minutes", "points", "fieldGoalsMade-fieldGoalsAttempted",
+                "threePointFieldGoalsMade-threePointFieldGoalsAttempted", "freeThrowsMade-freeThrowsAttempted",
+                "rebounds", "assists", "turnovers", "steals", "blocks"]
+        for r in rows if isinstance(rows, list) else []:
+            if str(r.get("date")) != day:
+                continue
+            pid = str(r.get("player_id") or "")
+            p = players.get(pid) or {}
+            tm = (r.get("team") or p.get("team") or "").upper()
+            if tm not in people:
+                continue
+            s = r.get("stats") or {}
+            g = lambda x: _n(s.get(x))  # noqa: E731
+            nm = p.get("full_name") or ""
+            a = {"id": str(p.get("espn_id") or f"x{pid}"), "displayName": nm, "shortName": nm}
+            people[tm].append({"athlete": a, "starter": bool(s.get("gs")), "didNotPlay": not g("min"),
+                               "stats": [str(g("min")), str(g("pts")), f"{g('fgm')}-{g('fga')}", f"{g('tpm')}-{g('tpa')}",
+                                         f"{g('ftm')}-{g('fta')}", str(g("reb")), str(g("ast")), str(g("to")),
+                                         str(g("stl")), str(g("blk"))]})
+        d["boxscore"]["players"] = [{"team": side[k], "statistics": [{"name": "", "keys": keys, "labels": keys,
+                                                                      "athletes": people[k]}]} for k in side]
+    return d
+
+
+def summary_livescore(lg, native, canon):
+    ev = _ALT["ev"].get(str(canon))
+    if not ev:
+        raise RuntimeError("game not on a scoreboard yet")
+    away, home = teams_of(ev)
+    return {"header": _header(ev), "boxscore": {"players": [{"team": away["team"], "statistics": []},
+                                                            {"team": home["team"], "statistics": []}], "teams": []},
+            "scoringPlays": [], "plays": [], "winprobability": [], "pickcenter": [], "_source": "livescore"}
+
+
+def _native_kind(eid):
+    s = str(eid)
+    if s.startswith("88") and len(s) >= 11:
+        return "sleeper"
+    if s.startswith("77") and len(s) >= 15:
+        return "sleeper"
+    if s.startswith("66"):
+        return "livescore"
+    return "thescore" if len(s) <= 8 else "espn"
+
+
+def summary_chain(lg, eid, url):
+    canon = _ALT["by_native"].get(f"{_native_kind(eid)}:{eid}", str(eid))
+    g = _ALT["games"].get(canon) or {"ids": {_native_kind(eid): str(eid)}, "first": _native_kind(eid)}
+    ids = dict(g["ids"])
+    order = [s for s in ALT_ORDER[lg] if s in ids or s in ("sleeper", "livescore")]
+    pref = _ALT["src"].get(lg) if _ALT["src"].get(lg) in ids else g.get("first")
+    if pref in order:                      # same source as the scoreboard: stable play ids, no double posts
+        order.remove(pref)
+        order.insert(0, pref)
+    errs = []
+    for src in order:
+        try:
+            if src == "espn":
+                life, fp = _summary_ttl(canon)
+                d = _espn_polite(f"{ESPN}/{'football' if lg == 'nfl' else 'basketball'}/{lg}/summary?event={ids['espn']}",
+                                 "summary", life, fp)
+            elif src == "thescore":
+                d = summary_thescore(lg, ids["thescore"], canon)
+            elif src == "sleeper":
+                d = summary_sleeper(lg, ids.get("sleeper"), canon)
+            else:
+                d = summary_livescore(lg, ids.get("livescore"), canon)
+            if src != pref:
+                _log_plain(f"🌐 {lg.upper()} game {canon}: details from {src} ({'; '.join(errs)[:200]})")
+            return d
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"{src}: {str(e)[:90]}")
+    raise RuntimeError(f"fetch failed: {url}: " + " | ".join(errs))
+
+
+# ---------- wiring: every data request goes through the layer above
+
+_ESPN_SITE = re.compile(r"^https://site\.api\.espn\.com/apis/site/v2/sports/(football|basketball)/(nfl|nba)/"
+                        r"(scoreboard|summary)(?:\?(.*))?$")
+
+
+def fetch_url(url, tries=3):
+    if "/athletes/x" in url:              # a player we only know by a back-up source's id: ESPN can't have him
+        raise RuntimeError(f"fetch failed: {url}: no ESPN id for this player")
+    m = _ESPN_SITE.match(url)
+    if m:
+        lg, kind, qs = m.group(2), m.group(3), m.group(4) or ""
+        if kind == "scoreboard":
+            return scoreboard_chain(lg, qs, url)
+        ev = re.search(r"event=(\d+)", qs)
+        if ev:
+            return summary_chain(lg, ev.group(1), url)
+    try:
+        if url.startswith("https://site.api.espn.com/apis/site/v2/sports/"):
+            rest = url.split("/apis/site/v2/sports/", 1)[1]
+            errs = []
+            for u in (url, "https://site.web.api.espn.com/apis/site/v2/sports/" + rest):
+                try:
+                    return _net_get(u, _ttl_for(u), stale_ok=True)
+                except Exception as e:  # noqa: BLE001
+                    errs.append(str(e)[:80])
+            raise RuntimeError(" | ".join(errs))
+        return _net_get(url, _ttl_for(url), tries=min(int(tries or 2), 2))
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"fetch failed: {url}: {e}")
+
+
+def _espn_benched():
+    now = time.time()
+    return all(_net_host(h)["cool_until"] > now for h in ("site.api.espn.com", "site.web.api.espn.com"))
+
+
+_nfl_positions_espn = nfl_positions
+
+
+def nfl_positions(summary):
+    """Positions from ESPN's team rosters, or from Sleeper's player list when ESPN can't be used."""
+    pos = {}
+    if not summary.get("_source") and not _espn_benched():
+        try:
+            pos = _nfl_positions_espn(summary)
+        except Exception:  # noqa: BLE001
+            pos = {}
+    if pos:
+        return pos
+    by_espn = _ALT.get("posmap")
+    if not by_espn or time.time() - by_espn[0] > 12 * 3600:
+        m = {str(p.get("espn_id")): p.get("position") or "" for p in (sleeper_players("nfl") or {}).values()
+             if p.get("espn_id")}
+        by_espn = _ALT["posmap"] = (time.time(), m)
+    fix = {"K": "PK"}
+    for team in summary.get("boxscore", {}).get("players", []):
+        for cat in team.get("statistics", []):
+            for a in cat.get("athletes", []):
+                aid = str((a.get("athlete") or {}).get("id"))
+                p = _ALT["pos"].get(aid) or by_espn[1].get(aid) or ""
+                if p:
+                    pos[aid] = fix.get(p, p)
+    return pos
+
+
+_core_merge_espn = _core_merge
+
+
+def _core_merge(d, ev):
+    """ESPN's extra play feed: only for ESPN games, and never while ESPN is benched."""
+    if d.get("_source") or _native_kind(ev) != "espn" or _espn_benched() or \
+            _net_host("sports.core.api.espn.com")["cool_until"] > time.time():
+        return d
+    return _core_merge_espn(d, ev)
+
+
+def _net_snapshot():
+    now = time.time()
+    return {"hosts": {h: {"cool_until": v["cool_until"], "level": v["level"], "benched": v["benched"]}
+                      for h, v in _NET["host"].items() if v["level"] or v["cool_until"] > now},
+            "src": dict(_ALT["src"]),
+            "games": {k: v for k, v in _ALT["games"].items() if now - v.get("t", 0) < 10 * 86400}}
+
+
+def _net_restore(d):
+    for h, v in (d.get("hosts") or {}).items():
+        _net_host(h).update(v)
+    _ALT["src"].update(d.get("src") or {})
+    for canon, g in (d.get("games") or {}).items():
+        _ALT["games"][canon] = g
+        _ALT["by_key"][g["key"]] = canon
+        for s, n in (g.get("ids") or {}).items():
+            _ALT["by_native"][f"{s}:{n}"] = canon
+
+
+try:
+    _st_net = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    if _st_net.get("net"):
+        _net_restore(_st_net["net"])
+    elif os.environ.get("KEEPALIVE") == "1":
+        # first start of this layer: ESPN has refused us since 2 Dec, so don't touch it for a day, then one polite try
+        _net_host("site.api.espn.com").update({"cool_until": time.time() + 24 * 3600, "level": 2, "benched": True})
+    _NET["hist"] = list(_st_net.get("net_hourly") or [])[-48:]
+    _NET["announced"] = (_st_net.get("net") or {}).get("announced")
+    del _st_net
+except Exception:  # noqa: BLE001
+    pass
+
+SPORT_DOWN_MIN = 15
+_HEALTH = {}
+
+
+def _uk_hm(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone(UK).strftime("%H:%M")
+
+
+def _sport_ok(lg, src):
+    h = _HEALTH.setdefault(lg, {"ok": time.time(), "down": None})
+    h["ok"], h["src"] = time.time(), src
+    if h.get("down"):
+        mins = max(1, int((time.time() - h["down"]) / 60))
+        alert(f"✅ **{lg.upper()} is working again by itself**: back on {src} at {_uk_hm(time.time())} after "
+              f"{mins} min down. Nothing to fix.", key=f"sport-back:{lg}:{int(h['down'])}", every_h=0)
+        h["down"] = None
+
+
+def _games_on_or_due(lg):
+    now = now_utc()
+    for canon, ev in list(_ALT["ev"].items()):
+        g = _ALT["games"].get(canon) or {}
+        if g.get("lg") != lg:
+            continue
+        stt = ev["status"]["type"]["state"]
+        if stt == "in":
+            return True
+        try:
+            if stt == "pre" and timedelta(hours=-6) < now - parse_time(ev["date"]) and \
+                    parse_time(ev["date"]) - now < timedelta(minutes=5):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def _sport_watch():
+    for lg in ("nfl", "nba"):
+        h = _HEALTH.setdefault(lg, {"ok": time.time(), "down": None})
+        if h.get("down") or not _games_on_or_due(lg):
+            continue
+        if time.time() - h["ok"] > SPORT_DOWN_MIN * 60:
+            h["down"] = h["ok"]
+            alert(f"🚨 **{lg.upper()} is DOWN**: no {lg.upper()} scores since {_uk_hm(h['ok'])} (every source failing). "
+                  f"Open Claude and say \"fix the {lg.upper()} bot\".", key=f"sport-down:{lg}:{int(h['ok'])}", every_h=0)
+
+
+def _sources_note():
+    if _NET.get("announced") == "v1":
+        return
+    _NET["announced"] = "v1"
+    alert("🌐 **Sources live.** NFL: theScore → ESPN → Sleeper. NBA: theScore → ESPN → LiveScore → Sleeper. "
+          "If one stops answering the next takes over by itself. I'll only post here if NFL or NBA goes down, "
+          "and again when it's back.", key="sources-live-v1", every_h=0)
+
+
+_save_state_net = save_state
+
+
+def save_state(st):
+    try:
+        _net_hour_roll()
+        _net_prune()
+        _sport_watch()
+        _sources_note()
+        st["net"] = _net_snapshot()
+        st["net"]["announced"] = _NET.get("announced")
+        st["net_hourly"] = _NET["hist"][-48:]
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"net state not saved: {e}")
+    return _save_state_net(st)
+
+
 
 
 if __name__ == "__main__":
