@@ -52,6 +52,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,17 +106,80 @@ def fetch(path, tries=3):
     return fetch_url(f"{ESPN}/{path}", tries)
 
 
-def fetch_url(url, tries=3):
+# 4 Dec 2026 (Rick: "use at least 2 or 3 other sources too to fall back on so we dont have this issue"): ESPN started
+# refusing the bot's server (HTTP 403) on 3 Dec, so nothing posted. Every ESPN request now has back-up routes to the
+# SAME data, tried in order: 1) the normal API  2) ESPN's second API address (site.web.api)  3) ESPN's own website CDN
+# (cdn.espn.com, which carries the same scoreboard / game data inside the page feed)  4) an optional relay
+# (ESPN_RELAY_URL: a tiny Cloudflare Worker that only fetches ESPN). A route that fails is skipped for 30 minutes so a
+# blocked one doesn't slow every run down. Non-ESPN sites (Sleeper etc.) work as before.
+ESPN_RELAY = os.environ.get("ESPN_RELAY_URL", "").strip()
+_ESPN_HOSTS = ("site.api.espn.com", "site.web.api.espn.com", "sports.core.api.espn.com", "cdn.espn.com")
+_ROUTE_BAD = {}
+_ROUTE_NOTE = {}
+
+
+def _espn_routes(url):
+    """[(name, url, pick)] for one request: pick turns that route's JSON into the normal API's JSON."""
+    same = lambda j: j
+    out = [("espn", url, same)]
+    base = "https://site.api.espn.com/apis/site/v2/sports/"
+    if url.startswith(base):
+        rest = url[len(base):]
+        out.append(("espn-web", "https://site.web.api.espn.com/apis/site/v2/sports/" + rest, same))
+        m = re.match(r"([a-z]+)/([a-z]+)/(scoreboard|summary)(?:\?(.*))?$", rest)
+        if m:
+            lg, kind, qs = m.group(2), m.group(3), m.group(4) or ""
+            if kind == "scoreboard":
+                out.append(("espn-cdn", f"https://cdn.espn.com/core/{lg}/scoreboard?xhr=1" + (f"&{qs}" if qs else ""),
+                            lambda j: j["content"]["sbData"]))
+            else:
+                ev = re.search(r"event=(\d+)", qs)
+                if ev:
+                    out.append(("espn-cdn", f"https://cdn.espn.com/core/{lg}/game?xhr=1&gameId={ev.group(1)}",
+                                lambda j: j["gamepackageJSON"]))
+    if ESPN_RELAY and any(f"//{h}/" in url for h in _ESPN_HOSTS):
+        out.append(("relay", ESPN_RELAY + ("&" if "?" in ESPN_RELAY else "?") + "u=" + urllib.parse.quote(url, safe=""), same))
+    return out
+
+
+def _get_json(url, tries):
     last = None
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json, text/plain, */*",
+                                                       "Accept-Language": "en-GB,en;q=0.9"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 return json.loads(r.read().decode())
         except Exception as e:  # noqa: BLE001
             last = e
+            if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404):
+                break                                   # a refusal won't change on a quick retry: go to the next route
             time.sleep(3 * (i + 1))
-    raise RuntimeError(f"fetch failed: {url}: {last}")
+    raise RuntimeError(str(last))
+
+
+def fetch_url(url, tries=3):
+    if not any(f"//{h}/" in url for h in _ESPN_HOSTS):
+        try:
+            return _get_json(url, tries)
+        except RuntimeError as e:
+            raise RuntimeError(f"fetch failed: {url}: {e}")
+    routes = _espn_routes(url)
+    now = time.time()
+    order = [r for r in routes if _ROUTE_BAD.get(r[0], 0) < now] + [r for r in routes if _ROUTE_BAD.get(r[0], 0) >= now]
+    errs = []
+    for name, u, pick in order:
+        try:
+            j = pick(_get_json(u, tries if name == order[0][0] else 2))
+            if name != "espn" and _ROUTE_NOTE.get(name, 0) < now - 3600:
+                _ROUTE_NOTE[name] = now
+                (globals().get("_log_plain") or print)(f"ESPN back-up route in use: {name}")
+            _ROUTE_BAD.pop(name, None)
+            return j
+        except Exception as e:  # noqa: BLE001
+            _ROUTE_BAD[name] = now + 1800
+            errs.append(f"{name}: {str(e)[:60]}")
+    raise RuntimeError(f"fetch failed: {url}: " + " | ".join(errs))
 
 
 def discord(hook, embed, label="", content=None, files=None):
@@ -4905,6 +4969,9 @@ def log(*a):
     # 🔕 4 Dec 2026 (Rick: "turn off these notis in rick-only"): ESPN/website fetch failures (403s, timeouts) stay in the log only;
     # the bot retries them itself next run. Real problems (Discord posts failing, crashes) still alert.
     if "fetch failed" in low or "http error" in low:
+        if "espn-cdn:" in low:     # every ESPN back-up route failed too: that IS worth one ping (max every 6h)
+            alert("📡 ESPN can't be reached by any route (main, back-up address, CDN), so games may not post. "
+                  "I'll keep trying every run.", key="espn-all-routes", every_h=6.0)
         return
     if " error" in low or "discord rejected" in low or "discord post failed" in low or "traceback" in low:
         alert(text, key=re.sub(r"[0-9]+", "#", text)[:70])
