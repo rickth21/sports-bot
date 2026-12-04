@@ -15213,7 +15213,9 @@ SLEEPER_V2 = "https://api.sleeper.com"
 LIVESCORE = "https://prod-public-api.livescore.com/v1/api/app"
 # games: one id per real game whichever source sees it first, so a source switch never looks like a new game
 _ALT = {"src": {}, "live": {}, "fp": {}, "games": {}, "by_key": {}, "by_native": {}, "ev": {}, "pos": {}, "loaded": False}
-ALT_ORDER = {"nfl": ["thescore", "espn", "sleeper"], "nba": ["thescore", "espn", "livescore", "sleeper"]}
+# ESPN first (its main address is benched; its second address answers the server, now at a polite pace) so games keep
+# the ids the bot has always used; the back-ups map onto those same ids, so a switch never re-posts a game.
+ALT_ORDER = {"nfl": ["espn", "thescore", "sleeper"], "nba": ["espn", "thescore", "livescore", "sleeper"]}
 
 
 def _ord(n):
@@ -15408,9 +15410,12 @@ def _ts_schedule_ids(lg, q):
     now = datetime.now(timezone.utc)
     pd = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))  # noqa: E731
     if lg == "nba":
+        # theScore files NBA games under a different day than ESPN (its "3 Dec" holds 2 Dec evening US games), so
+        # take that day and the next one, then keep the US-date games (filtered by the caller)
         day = q.get("dates")
         day = f"{day[:4]}-{day[4:6]}-{day[6:8]}" if day else datetime.now(ET).strftime("%Y-%m-%d")
-        return [i for w in rows if w.get("id") == day for i in w.get("event_ids") or []], day
+        nxt = (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        return [i for w in rows if w.get("id") in (day, nxt) for i in w.get("event_ids") or []], day
     if q.get("week"):
         lab = f"Week {int(q['week'])}"
         return [i for w in rows if w.get("label") == lab and w.get("season_type") == "regular"
@@ -15442,7 +15447,7 @@ def sb_thescore(lg, q):
     for e in raws:
         tr[str(e.get("id"))] = (time.time(), e)
     evs = [_ts_event_espn(lg, e) for e in raws]
-    if day and lg == "nfl":
+    if day:
         evs = [e for e in evs if parse_time(e["date"]).astimezone(ET).strftime("%Y-%m-%d") == day]
     return {"events": sorted(evs, key=lambda e: e["date"]), "_source": "thescore"}
 
@@ -16285,7 +16290,7 @@ def _sources_note():
     if _NET.get("announced") == "v1":
         return
     _NET["announced"] = "v1"
-    alert("🌐 **Sources live.** NFL: theScore → ESPN → Sleeper. NBA: theScore → ESPN → LiveScore → Sleeper. "
+    alert("🌐 **Sources live.** NFL: ESPN → theScore → Sleeper. NBA: ESPN → theScore → LiveScore → Sleeper. "
           "If one stops answering the next takes over by itself. I'll only post here if NFL or NBA goes down, "
           "and again when it's back.", key="sources-live-v1", every_h=0)
 
