@@ -16303,12 +16303,12 @@ def _sport_watch():
 
 
 def _sources_note():
-    if _NET.get("announced") == "v1":
+    if _NET.get("announced") == "v2":
         return
     if _sport_alert("🌐 **Sources live.** NFL: ESPN → theScore → Sleeper. NBA: ESPN → theScore → LiveScore → Sleeper. "
                     "If one stops answering the next takes over by itself. I'll only post here if NFL or NBA goes "
                     "down, and again when it's back."):
-        _NET["announced"] = "v1"
+        _NET["announced"] = "v2"
 
 
 _save_state_net = save_state
