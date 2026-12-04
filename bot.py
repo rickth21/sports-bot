@@ -4902,6 +4902,10 @@ def log(*a):
     _log_plain(*a)
     text = " ".join(str(x) for x in a)
     low = text.lower()
+    # 🔕 4 Dec 2026 (Rick: "turn off these notis in rick-only"): ESPN/website fetch failures (403s, timeouts) stay in the log only;
+    # the bot retries them itself next run. Real problems (Discord posts failing, crashes) still alert.
+    if "fetch failed" in low or "http error" in low:
+        return
     if " error" in low or "discord rejected" in low or "discord post failed" in low or "traceback" in low:
         alert(text, key=re.sub(r"[0-9]+", "#", text)[:70])
 
