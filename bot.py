@@ -16558,6 +16558,8 @@ def _rf_league(L, week, events):
             e = gofteam.get(tm)
             rem = (1 - game_elapsed(e)) if e is not None else 0.0
             pj = float(proj.get(pid) or 0)
+            if (p.get("injury_status") or "") in ("Out", "IR", "Sus", "PUP", "NA", "DNR") and not pts.get(pid):
+                pj = 0.0                               # ruled out: no projected points, like the Sleeper app
             if rem > 0.001:
                 items.append((pj, rem))
                 left += 1
@@ -16890,6 +16892,376 @@ _slp_page_plain = _slp_page
 
 def _slp_page(body):
     return _slp_page_plain(body).replace("</style>", SLP_READ_CSS + "</style>", 1)
+
+# ===================================================================== #rick-only: 16 rotating card styles (6 Dec 2026)
+# Rick: "these are so insanely boring, each post in #rick-only should have a different style and that should update
+# to change every 30mins with at least 15 new styles so i can try and pick the best one".
+#   * every post in #rick-only gets a different style: the two live boards and each play card never share one
+#   * the styles move on every 30 minutes (the live boards restyle themselves on their next edit)
+#   * each card names its style at the bottom; "@Donald Pins style 7" keeps style 7 for everything,
+#     "@Donald Pins style auto" goes back to rotating
+#   * the data stays first: full names, live score, projections, win chance, plus who is beating their projection
+
+RF_STYLE_EVERY = 1800
+
+# (name, Google font families, root flags, CSS variables + extras). Extras use .card:has(.tN) so they win over older CSS.
+RF_STYLES = [
+    ("Neon Arcade", "Orbitron:wght@600;800;900&family=Rajdhani:wght@600;700", "", """
+--font:Rajdhani;--hfont:Orbitron;--bg:#07010f;--ink:#f7f0ff;--mute:#b9a3e3;--mute2:#d9ccf5;--acc:#ff2bd6;--acc2:#00f0ff;
+--good:#39ff14;--bad:#ff3860;--panel:rgba(26,0,48,.72);--panel2:rgba(16,0,34,.86);--line:rgba(0,240,255,.18);--track:#2a1240;
+--fill:linear-gradient(90deg,#ff2bd6,#00f0ff);--bgo:1;--r:6px;--ns:42px;--edge:1px solid rgba(0,240,255,.45);
+--bgx:linear-gradient(transparent 0 95%,rgba(255,43,214,.22) 95%) 0 0/100% 44px,linear-gradient(90deg,transparent 0 95%,rgba(0,240,255,.16) 95%) 0 0/44px 100%,radial-gradient(ellipse at 50% -10%,rgba(255,43,214,.45),transparent 60%);
+}
+.card:has(.t1) .rf-s .n,.card:has(.t1) .rf-w .big{text-shadow:0 0 10px #00f0ff,0 0 26px #ff2bd6}
+.card:has(.t1) .rf-badge{box-shadow:0 0 22px #ff2bd6!important;border-radius:4px!important}
+.card:has(.t1) .rf-r .v{text-shadow:0 0 8px rgba(0,240,255,.8)}
+"""),
+    ("Gridiron Turf", "Graduate&family=Roboto+Condensed:wght@600;700;800", "", """
+--font:'Roboto Condensed';--hfont:Graduate;--bg:#1d6a2d;--ink:#ffffff;--mute:#cfe9d3;--mute2:#e8f6ea;--acc:#ffffff;--acc2:#ffd400;
+--good:#c6ff5e;--bad:#ff7b7b;--panel:rgba(6,34,12,.74);--panel2:rgba(4,26,9,.84);--line:rgba(255,255,255,.14);--track:rgba(255,255,255,.18);
+--fill:linear-gradient(90deg,#ffd400,#fff36b);--bgo:1;--r:4px;--ns:42px;--badge:#ffffff;--badge-ink:#155a24;
+--bgx:repeating-linear-gradient(90deg,transparent 0 118px,rgba(255,255,255,.45) 118px 121px),repeating-linear-gradient(90deg,#1f7531 0 121px,#1a6229 121px 242px);
+}
+.card:has(.t2) .rf-col,.card:has(.t2) .rf-mu{border:2px solid rgba(255,255,255,.55)}
+"""),
+    ("Prime-Time Broadcast", "Oswald:wght@500;600;700&family=Roboto+Condensed:wght@600;700;800", "", """
+--font:'Roboto Condensed';--hfont:Oswald;--bg:#071537;--ink:#ffffff;--mute:#a9b8dc;--mute2:#dbe3f6;--acc:#e4002b;--acc2:#ffd100;
+--good:#36e27a;--bad:#ff4d5e;--panel:rgba(12,32,82,.82);--panel2:rgba(6,18,52,.92);--line:rgba(255,255,255,.1);--track:#22325c;
+--fill:linear-gradient(90deg,#e4002b,#ffd100);--bgo:1;--r:2px;--ns:46px;--badge:#e4002b;
+--bgx:linear-gradient(112deg,transparent 0 80%,rgba(228,0,43,.55) 80% 83%,rgba(255,255,255,.5) 83% 83.7%,transparent 83.7%) 0 0/100% 150px no-repeat,radial-gradient(ellipse at 10% 0,rgba(64,120,255,.35),transparent 55%);
+}
+.card:has(.t3) .rf-mu{transform:skewX(-7deg);margin-left:10px;margin-right:10px}.card:has(.t3) .rf-mu>*{transform:skewX(7deg)}
+.card:has(.t3) .rf-badge{clip-path:polygon(0 0,100% 0,92% 100%,0 100%);border-radius:0!important;padding-right:26px!important}
+.card:has(.t3) .rf-s b,.card:has(.t3) .rf-badge{text-transform:uppercase;letter-spacing:1.5px}
+"""),
+    ("Gold VIP", "Playfair+Display:wght@700;900&family=Montserrat:wght@600;700;800", "", """
+--font:Montserrat;--hfont:'Playfair Display';--bg:#0a0907;--ink:#fbf3da;--mute:#b9a774;--mute2:#e8dcb5;--acc:#d4af37;--acc2:#f5d77a;
+--good:#e9c867;--bad:#c98b8b;--panel:rgba(40,32,12,.45);--panel2:rgba(22,18,8,.85);--line:rgba(212,175,55,.2);--track:#2d2614;
+--fill:linear-gradient(90deg,#8a6d1f,#f5d77a,#b8932c);--bgo:1;--r:10px;--ns:44px;--edge:1px solid rgba(212,175,55,.55);
+--badge:linear-gradient(90deg,#8a6d1f,#f5d77a,#b8932c);--badge-ink:#1b1407;
+--bgx:radial-gradient(ellipse at 80% -20%,rgba(212,175,55,.32),transparent 55%),radial-gradient(ellipse at 0 120%,rgba(212,175,55,.18),transparent 50%);
+}
+.card:has(.t4) .rf-s .n,.card:has(.t4) .rf-w .big{background:linear-gradient(180deg,#fff6cf,#d4af37 60%,#8a6d1f);-webkit-background-clip:text;color:transparent!important}
+.card:has(.t4) .rf-r.beat .v{color:#f5d77a}
+"""),
+    ("Stadium Jumbotron", "Share+Tech+Mono&family=Bebas+Neue&family=Barlow+Semi+Condensed:wght@600;700", "", """
+--font:'Barlow Semi Condensed';--hfont:'Bebas Neue';--nfont:'Share Tech Mono';--bg:#050505;--ink:#ffcf3f;--mute:#a07c22;--mute2:#e0b445;
+--acc:#ffb000;--acc2:#ffe27a;--good:#4dff7c;--bad:#ff4f4f;--panel:rgba(30,22,0,.55);--panel2:rgba(14,10,0,.9);--line:rgba(255,176,0,.16);
+--track:#2b2200;--fill:repeating-linear-gradient(90deg,#ffb000 0 6px,transparent 6px 8px);--bgo:1;--r:4px;--ns:50px;--h1s:26px;
+--badge:#ffb000;--badge-ink:#120c00;--edge:2px solid #3b2d00;
+--bgx:radial-gradient(rgba(255,176,0,.11) 1.2px,transparent 1.8px) 0 0/7px 7px;
+}
+.card:has(.t5) .rf-s .n,.card:has(.t5) .rf-w .big,.card:has(.t5) .rf-r .v{text-shadow:0 0 10px rgba(255,176,0,.75)}
+.card:has(.t5) .rf-r .rfn,.card:has(.t5) .rf-s b{color:#fff3c4}
+"""),
+    ("Miami Nights", "Bungee&family=Nunito+Sans:wght@700;800;900", "ringy", """
+--font:'Nunito Sans';--hfont:Bungee;--bg:#1a0630;--ink:#fff4fd;--mute:#e7a9dd;--mute2:#ffd6f4;--acc:#ff4fd8;--acc2:#2de2e6;
+--good:#2de2e6;--bad:#ff6b8b;--panel:rgba(32,6,52,.66);--panel2:rgba(26,4,44,.82);--line:rgba(255,79,216,.18);--track:#3a1050;
+--fill:linear-gradient(90deg,#ff4fd8,#2de2e6);--bgo:1;--r:16px;--ns:42px;--ringbg:#24063c;
+--bgx:radial-gradient(circle at 3% 102%,rgba(255,179,71,.6) 0 80px,rgba(255,106,136,.4) 80px 140px,transparent 141px),linear-gradient(180deg,#2b0a3d 0%,#5e1458 55%,#c2306b 100%);
+}
+.card:has(.t6) .rf-badge{box-shadow:0 0 0 3px #2de2e6!important}
+"""),
+    ("Morning Edition", "Playfair+Display:wght@700;900&family=Libre+Franklin:wght@600;700;800", "", """
+--font:'Libre Franklin';--hfont:'Playfair Display';--bg:#f3eddf;--ink:#111111;--mute:#5d5648;--mute2:#2d2a24;--acc:#111111;--acc2:#a80000;
+--good:#0a6b2e;--bad:#a80000;--panel:transparent;--panel2:#fbf7ec;--line:rgba(0,0,0,.16);--track:#d9d1bd;
+--fill:#111111;--bgo:1;--r:0;--ns:48px;--badge:#111111;--edge:2px solid #111;--live:#a80000;
+--bgx:repeating-linear-gradient(0deg,rgba(0,0,0,.025) 0 1px,transparent 1px 3px);
+}
+.card:has(.t7) .hl{border-left:none!important;border-top:4px double #111!important;border-bottom:1px solid #111!important;border-radius:0!important}
+.card:has(.t7) .hl .h1{font-size:28px!important;font-weight:900!important}
+.card:has(.t7) .sbx .sc,.card:has(.t7) .sbx .nm{color:#111!important}.card:has(.t7) .sbx .sc:not(.lead):not(.hot){color:#8a8170!important}
+.card:has(.t7) .sbx .sc.hot{text-shadow:none!important}
+"""),
+    ("Northern Lights Glass", "Space+Grotesk:wght@500;600;700", "ringy", """
+--font:'Space Grotesk';--hfont:'Space Grotesk';--bg:#0c1a2b;--ink:#ffffff;--mute:#bcd3ef;--mute2:#e3eeff;--acc:#7dd3fc;--acc2:#c4b5fd;
+--good:#5eead4;--bad:#fda4af;--panel:rgba(255,255,255,.1);--panel2:rgba(255,255,255,.13);--line:rgba(255,255,255,.12);--track:rgba(255,255,255,.18);
+--fill:linear-gradient(90deg,#5eead4,#7dd3fc,#c4b5fd);--bgo:1;--r:20px;--ns:44px;--edge:1px solid rgba(255,255,255,.28);--ringbg:#1b3450;
+--bgx:radial-gradient(ellipse at 15% 10%,rgba(94,234,212,.55),transparent 45%),radial-gradient(ellipse at 85% 30%,rgba(167,139,250,.55),transparent 45%),radial-gradient(ellipse at 50% 110%,rgba(56,189,248,.45),transparent 50%);
+}
+.card:has(.t8) .rf-mu,.card:has(.t8) .rf-col,.card:has(.t8) .hl{backdrop-filter:blur(14px)}
+"""),
+    ("Inferno", "Anton&family=Barlow:wght@600;700;800", "", """
+--font:Barlow;--hfont:Anton;--bg:#160300;--ink:#fff5ec;--mute:#f0a47a;--mute2:#ffd9c2;--acc:#ff6a00;--acc2:#ffd000;
+--good:#ffd000;--bad:#9ec5ff;--panel:rgba(40,6,0,.62);--panel2:rgba(30,4,0,.82);--line:rgba(255,106,0,.18);--track:#3b0f00;
+--fill:linear-gradient(90deg,#c01d00,#ff6a00,#ffd000);--bgo:1;--r:8px;--ns:50px;--h1s:25px;--badge:linear-gradient(90deg,#c01d00,#ff6a00);
+--bgx:radial-gradient(ellipse at 50% 135%,#ffb000 0,#ff5a00 18%,#c01d00 34%,rgba(60,6,0,.6) 60%,transparent 75%);
+}
+.card:has(.t9) .rf-s .n,.card:has(.t9) .rf-w .big{background:linear-gradient(180deg,#fff3b0,#ffb000 45%,#ff4500);-webkit-background-clip:text;color:transparent!important;letter-spacing:1px}
+.card:has(.t9) .rf-s b,.card:has(.t9) .rf-badge{letter-spacing:1px}
+"""),
+    ("Comic Pow", "Bangers&family=Nunito:wght@800;900", "", """
+--font:Nunito;--hfont:Bangers;--bg:#ffd400;--ink:#111111;--mute:#3d3d3d;--mute2:#1c1c1c;--acc:#e60012;--acc2:#0057ff;
+--good:#00913f;--bad:#e60012;--panel:#ffffff;--panel2:#ffffff;--line:rgba(0,0,0,.14);--track:#e8e8e8;
+--fill:repeating-linear-gradient(45deg,#0057ff 0 10px,#2b7bff 10px 20px);--bgo:1;--r:6px;--ns:52px;--h1s:28px;
+--badge:#e60012;--edge:3px solid #111;--sh:6px 6px 0 #111;--live:#e60012;
+--bgx:radial-gradient(rgba(230,0,18,.28) 2px,transparent 2.6px) 0 0/13px 13px;
+}
+.card:has(.t10) .rf-col,.card:has(.t10) .hl,.card:has(.t10) .rf-p,.card:has(.t10) .sbx{border:3px solid #111!important;box-shadow:6px 6px 0 #111}
+.card:has(.t10) .rf-badge{transform:rotate(-3deg);border:3px solid #111;box-shadow:4px 4px 0 #111!important;border-radius:6px!important}
+.card:has(.t10) .rf-s b,.card:has(.t10) .hl .h1{letter-spacing:1.5px}
+.card:has(.t10) .sbx .sc,.card:has(.t10) .sbx .nm{color:#111!important}.card:has(.t10) .sbx .sc.hot{text-shadow:3px 3px 0 #ffd400,6px 6px 0 #111!important}
+"""),
+    ("Trading Floor", "JetBrains+Mono:wght@600;700;800", "", """
+--font:'JetBrains Mono';--hfont:'JetBrains Mono';--bg:#000000;--ink:#e6ffe9;--mute:#6f9078;--mute2:#b4d6bc;--acc:#00ff66;--acc2:#ffb000;
+--good:#00ff66;--bad:#ff3355;--panel:#07100a;--panel2:#050c07;--line:rgba(0,255,102,.12);--track:#10301b;
+--fill:#00ff66;--bgo:1;--r:2px;--ns:40px;--h1s:20px;--badge:#00ff66;--badge-ink:#001a0a;--edge:1px solid #1d4a2a;
+--bgx:repeating-linear-gradient(0deg,rgba(0,255,102,.035) 0 1px,transparent 1px 4px);
+}
+.card:has(.t11) .rf-r .rfn{font-size:13px}.card:has(.t11) .rf-s b,.card:has(.t11) .rf-wk,.card:has(.t11) .rf-badge{text-transform:uppercase}
+"""),
+    ("League Jersey", "Teko:wght@500;600;700&family=Barlow+Condensed:wght@600;700;800", "", """
+--font:'Barlow Condensed';--hfont:Teko;--bg:#0b0b0b;--ink:#ffffff;--mute:rgba(255,255,255,.72);--mute2:#ffffff;--acc:#ffffff;--acc2:#ffffff;
+--good:#7dffb0;--bad:#ffb0b0;--panel:rgba(0,0,0,.5);--panel2:rgba(0,0,0,.62);--line:rgba(255,255,255,.14);--track:rgba(255,255,255,.2);
+--fill:#ffffff;--bgo:1;--r:6px;--ns:62px;--h1s:30px;
+--bgx:repeating-linear-gradient(135deg,color-mix(in srgb,var(--lc) 88%,#000) 0 28px,color-mix(in srgb,var(--lc) 70%,#000) 28px 56px);
+}
+.card:has(.t12) .rf-s .n,.card:has(.t12) .rf-w .big{line-height:.9;letter-spacing:1px}
+.card:has(.t12) .rf-badge{background:#fff!important;color:var(--lc)!important;font-size:20px!important}
+.card:has(.t12) .rf-r .rfn{font-size:20px;font-weight:700}.card:has(.t12) .rf-r .v{font-size:21px}.card:has(.t12) .rf-sty{font-size:14px}.card:has(.t12) .rf-s small,.card:has(.t12) .rf-ch,.card:has(.t12) .rf-wk,.card:has(.t12) .rf-w small{font-size:15px!important}.card:has(.t12) .hl .h2,.card:has(.t12) .rf-s .pj{font-size:17px!important}.card:has(.t12) .rf-gap{font-size:18px}.card:has(.t12) .rf-gap small{font-size:14px}
+"""),
+    ("Candy Pop", "Fredoka:wght@500;600;700", "ringy", """
+--font:Fredoka;--hfont:Fredoka;--bg:#fde7f3;--ink:#2b2350;--mute:#6f678f;--mute2:#3d3566;--acc:#ff4fa3;--acc2:#7c4dff;
+--good:#12b76a;--bad:#f04438;--panel:rgba(255,255,255,.82);--panel2:#ffffff;--line:rgba(43,35,80,.08);--track:#eee6fb;
+--fill:linear-gradient(90deg,#ff4fa3,#7c4dff);--bgo:1;--r:22px;--ns:46px;--sh:0 10px 30px rgba(124,77,255,.18);--ringbg:#ffffff;--live:#ff4fa3;
+--bgx:linear-gradient(135deg,#ffd6ea 0%,#d9ecff 50%,#e2ffd9 100%);
+}
+.card:has(.t13) .sbx .sc,.card:has(.t13) .sbx .nm{color:#2b2350!important}.card:has(.t13) .sbx .sc:not(.lead):not(.hot){color:#a59fc0!important}
+.card:has(.t13) .sbx .sc.hot{text-shadow:0 4px 0 #ffd0e8!important}
+"""),
+    ("Deep Space", "Exo+2:wght@600;700;800;900", "ringy", """
+--font:'Exo 2';--hfont:'Exo 2';--bg:#04021a;--ink:#f3f0ff;--mute:#a49cd6;--mute2:#d8d2ff;--acc:#a78bfa;--acc2:#67e8f9;
+--good:#67e8f9;--bad:#f9a8d4;--panel:rgba(22,12,66,.58);--panel2:rgba(16,8,52,.78);--line:rgba(167,139,250,.16);--track:#241a5a;
+--fill:linear-gradient(90deg,#a78bfa,#67e8f9);--bgo:1;--r:14px;--ns:46px;--edge:1px solid rgba(167,139,250,.35);--ringbg:#120a3c;
+--bgx:radial-gradient(1.4px 1.4px at 12% 22%,#fff,transparent),radial-gradient(1.2px 1.2px at 32% 78%,#fff,transparent),radial-gradient(1.6px 1.6px at 58% 12%,#fff,transparent),radial-gradient(1.2px 1.2px at 74% 64%,#fff,transparent),radial-gradient(1.5px 1.5px at 91% 30%,#fff,transparent),radial-gradient(1px 1px at 44% 46%,#fff,transparent),radial-gradient(ellipse at 75% 0,rgba(167,139,250,.45),transparent 55%),radial-gradient(ellipse at 0 100%,rgba(103,232,249,.25),transparent 50%);
+}
+.card:has(.t14) .rf-s .n,.card:has(.t14) .rf-w .big{text-shadow:0 0 18px rgba(167,139,250,.8)}
+"""),
+    ("Swiss Clean", "Archivo+Black&family=Inter:wght@600;700;800", "", """
+--font:Inter;--hfont:'Archivo Black';--bg:#ffffff;--ink:#000000;--mute:#6b6b6b;--mute2:#222222;--acc:#ff2a00;--acc2:#ff2a00;
+--good:#008a3e;--bad:#ff2a00;--panel:#f3f3f3;--panel2:#ffffff;--line:rgba(0,0,0,.1);--track:#e6e6e6;
+--fill:#000000;--bgo:0;--r:0;--ns:60px;--h1s:24px;--badge:#ff2a00;--edge:3px solid #000;--live:#ff2a00;
+}
+.card:has(.t15) .rf-mu{border-left:none!important;border-top:6px solid #000!important}
+.card:has(.t15) .sbx{background:#000!important}.card:has(.t15) .rf-s .n{letter-spacing:-2px}
+"""),
+    ("Carbon Racing", "Russo+One&family=Titillium+Web:wght@600;700;900", "", """
+--font:'Titillium Web';--hfont:'Russo One';--bg:#141414;--ink:#ffffff;--mute:#a3a3a3;--mute2:#e0e0e0;--acc:#ff1e1e;--acc2:#ffffff;
+--good:#2bff88;--bad:#ff1e1e;--panel:rgba(10,10,10,.72);--panel2:rgba(6,6,6,.86);--line:rgba(255,255,255,.08);--track:#2b2b2b;
+--fill:linear-gradient(90deg,#ff1e1e,#ff7a1e);--bgo:1;--r:4px;--ns:46px;--badge:#ff1e1e;--edge:1px solid #333;
+--bgx:linear-gradient(27deg,#151515 5px,transparent 5px) 0 5px/20px 20px,linear-gradient(207deg,#151515 5px,transparent 5px) 10px 0/20px 20px,linear-gradient(27deg,#232323 5px,transparent 5px) 0 10px/20px 20px,linear-gradient(207deg,#232323 5px,transparent 5px) 10px 5px/20px 20px,linear-gradient(90deg,#1b1b1b 10px,transparent 10px) 0 0/20px 20px;
+}
+.card:has(.t16) .rf-mu{border-left:none!important;border-top:4px solid #ff1e1e!important}
+.card:has(.t16) .rf-s .n,.card:has(.t16) .rf-w .big{background:linear-gradient(180deg,#ffffff,#9a9a9a);-webkit-background-clip:text;color:transparent!important}
+.card:has(.t16) .rf-badge{transform:skewX(-12deg);border-radius:2px!important}.card:has(.t16) .rf-r .rfn{font-weight:700;font-size:17px}
+"""),
+]
+
+# shared rules: every style only sets the variables above, so every piece of data is always styled and readable
+RF_STYLE_BASE = """
+.card:has(.rf-root){background:var(--bg)!important;color:var(--ink)}
+.card:has(.rf-root) .bg{opacity:var(--bgo,0)!important;background:var(--bgx,none)!important}
+.rf-root{font-family:var(--font),Inter,sans-serif;color:var(--ink)}
+.rf-root .rf-badge{background:var(--badge,var(--lc))!important;color:var(--badge-ink,#fff)!important;font-family:var(--hfont),Inter,sans-serif;
+ font-size:16px!important;box-shadow:none}
+.rf-root .rf-wk{color:var(--mute)!important;font-family:var(--hfont),Inter,sans-serif}
+.rf-root .rf-pill{color:var(--ink)!important;border-color:var(--acc)!important;font-family:var(--hfont),Inter,sans-serif}
+.rf-root .hl{background:var(--panel)!important;border-left:5px solid var(--acc)!important;border-radius:var(--r)!important;border:var(--edge,0)}
+.rf-root .hl .h1{font-family:var(--hfont),Inter,sans-serif!important;color:var(--ink)!important;font-size:var(--h1s,23px)!important}
+.rf-root .hl .h2{color:var(--mute2)!important;font-size:16px!important}
+.rf-root .rf-mu{background:var(--panel2)!important;border-left:6px solid var(--acc)!important;border-radius:var(--r)!important;
+ box-shadow:var(--sh,none);outline:var(--edge,0);grid-template-columns:1fr 230px 1fr!important;padding:14px 18px!important}
+.rf-root .rf-s b{font-family:var(--hfont),Inter,sans-serif;color:var(--ink);font-size:21px!important}
+.rf-root .rf-s small{color:var(--mute)!important;font-size:13px!important}
+.rf-root .rf-s .n{font-family:var(--nfont,var(--hfont)),Inter,sans-serif;color:var(--ink);font-size:var(--ns,42px)!important}
+.rf-root .rf-s .n.lo{color:var(--mute)!important;opacity:.85}
+.rf-root .rf-s .pj{color:var(--mute2)!important;font-size:15px!important}.rf-root .rf-s .pj em{color:var(--acc2)!important;font-size:18px}
+.rf-root .rf-w small{color:var(--mute)!important}
+.rf-root .rf-w .big{font-family:var(--nfont,var(--hfont)),Inter,sans-serif;color:var(--ink);font-size:36px!important}
+.rf-root .rf-bar{background:var(--track)!important;height:10px!important}.rf-root .rf-bar i{background:var(--fill)!important;height:10px!important}
+.rf-root .rf-w .up{color:var(--good)!important}.rf-root .rf-w .dn{color:var(--bad)!important}
+.rf-root .rf-gap{margin-top:6px;font-family:var(--hfont),Inter,sans-serif;font-size:14px;font-weight:900;letter-spacing:.5px}
+.rf-root .rf-gap.up{color:var(--good)}.rf-root .rf-gap.dn{color:var(--bad)}
+.rf-root .rf-gap small{display:block;color:var(--mute)!important;font-family:var(--font),Inter,sans-serif;font-weight:700;letter-spacing:0;margin-top:2px}
+.rf-root .rf-ring{display:contents}
+.rf-root.ringy .rf-ring{display:grid;place-items:center;width:126px;height:126px;margin:4px auto 0;border-radius:50%;
+ background:conic-gradient(var(--good) calc(var(--w) * 1%),var(--track) 0)}
+.rf-root.ringy .rf-ring .big{width:102px;height:102px;border-radius:50%;background:var(--ringbg,#111);display:grid;place-items:center;font-size:32px!important}
+.rf-root.ringy .rf-bar{display:none}
+.rf-root .rf-l{gap:14px!important}
+.rf-root .rf-col{background:var(--panel)!important;border-radius:var(--r)!important;outline:var(--edge,0);padding:8px 12px!important}
+.rf-root .rf-ch{display:flex;justify-content:space-between;font-family:var(--hfont),Inter,sans-serif;font-size:12px;letter-spacing:1.4px;
+ color:var(--acc2);padding:2px 2px 6px;border-bottom:2px solid var(--line);text-transform:uppercase}
+.rf-root .rf-r{grid-template-columns:40px 1fr 58px 70px!important;font-size:16px!important;padding:6px 2px!important;border-bottom:1px solid var(--line)!important}
+.rf-root .rf-r .ps{color:var(--acc)!important;font-size:12px!important}
+.rf-root .rf-r .rfn{color:var(--ink);font-weight:800}
+.rf-root .rf-r .v{color:var(--ink);font-family:var(--nfont,var(--font)),Inter,sans-serif;font-size:18px}
+.rf-root .rf-r .pr{color:var(--mute)!important;font-size:12.5px!important}
+.rf-root .rf-r.on .rfn::after{color:var(--live,#ff5a5a)!important}
+.rf-root .rf-r.beat .v{color:var(--good)!important}.rf-root .rf-r.beat .rfn::before{content:"🔥 "}
+.rf-root .rf-r.done{opacity:.6}
+.rf-root .rf-p{background:var(--panel)!important;border-radius:var(--r)!important;outline:var(--edge,0)}
+.rf-root .rf-p.you{box-shadow:inset 6px 0 0 var(--good)!important}.rf-root .rf-p.opp{box-shadow:inset 6px 0 0 var(--bad)!important}
+.rf-root .rf-p .tag{background:var(--good)!important;color:var(--bg)!important}.rf-root .rf-p.opp .tag{background:var(--bad)!important}
+.rf-root .rf-p b{color:var(--ink);font-size:19px!important}.rf-root .rf-p small{color:var(--mute)!important;font-size:13px!important}
+.rf-root .rf-p .d{color:var(--good)!important;font-family:var(--nfont,var(--hfont)),Inter,sans-serif;font-size:28px!important}
+.rf-root .rf-p.opp .d{color:var(--bad)!important}.rf-root .rf-p .d small{color:var(--mute)!important}
+.rf-root .sbx{background:var(--panel2)!important;border-radius:var(--r)!important;outline:var(--edge,0)}
+.rf-root .sbx .nm{font-family:var(--hfont),Inter,sans-serif}.rf-root .sbx .sc{font-family:var(--nfont,var(--hfont)),Inter,sans-serif}
+.rf-root .sbx .clk{color:var(--acc2)!important;font-family:var(--hfont),Inter,sans-serif}
+.rf-root .sbx .yd{font-family:var(--hfont),Inter,sans-serif;color:var(--ink)!important}
+.rf-root .sbx .plus{background:var(--good)!important}
+.rf-root .rf-sty{margin-top:10px;text-align:right;font-size:12px;font-weight:700;color:var(--mute);letter-spacing:.4px}
+.rf-root .rf-sty b{color:var(--acc2)}
+"""
+
+
+def _rf_style_pick(kind, idx=0):
+    """Which style a post gets: boards = 2 styles, play cards = the rest in turn; all move on every 30 min."""
+    n = len(RF_STYLES)
+    s = _RF.setdefault("s", {})
+    lock = s.get("style_lock")
+    if lock and 1 <= int(lock) <= n:
+        return int(lock) - 1
+    base = int(time.time() // RF_STYLE_EVERY) * 3
+    if kind == "board":
+        return (base + idx) % n
+    pc = int(s.get("pc") or 0)
+    t = (base + 2 + pc) % n
+    while t in (base % n, (base + 1) % n):
+        pc += 1
+        t = (base + 2 + pc) % n
+    s["pc"] = pc + 1
+    return t
+
+
+def _rf_style_wrap(k, inner):
+    name, fonts, flags, _ = RF_STYLES[k]
+    link = f"<link href='https://fonts.googleapis.com/css2?family={fonts}&display=swap' rel='stylesheet'>"
+    foot = (f"<div class='rf-sty'>Style <b>{k + 1}</b> of {len(RF_STYLES)} · {name} · "
+            f"say “@Donald Pins style {k + 1}” to keep this one</div>")
+    return f"{link}<div class='rf-root t{k + 1} {flags}'>{inner}{foot}</div>"
+
+
+def _rf_style_css():
+    return RF_STYLE_BASE + "".join(f".card:has(.t{i + 1}){{{css}" for i, (_, _, _, css) in enumerate(RF_STYLES))
+
+
+def _rf_mu_html(info, prev_win=None):
+    import html as H
+    me, op, win = info["me"], info["op"], info["win"]
+    mv = ""
+    if prev_win is not None and abs(win - prev_win) >= 1:
+        mv = f"<div class='mv {'up' if win > prev_win else 'dn'}'>{'▲' if win > prev_win else '▼'}{abs(win - prev_win):.0f} pts</div>"
+    gap = me["now"] - op["now"]
+    pgap = me["proj"] - op["proj"]
+    gap_txt = ("LEVEL" if abs(gap) < 0.05 else f"{'▲ UP' if gap > 0 else '▼ DOWN'} {abs(gap):.1f}")
+    gap_html = (f"<div class='rf-gap {'up' if gap >= 0 else 'dn'}'>{gap_txt}"
+                f"<small>projected to {'win' if pgap >= 0 else 'lose'} by {abs(pgap):.1f}</small></div>")
+    return (f"<div class='rf-mu'><div class='rf-s'><b>{H.escape(me['team'])}</b><small>YOU · {me['left']} still to play</small>"
+            f"<div class='n {'' if me['now'] >= op['now'] else 'lo'}'>{me['now']:.1f}</div>"
+            f"<div class='pj'>projected <em>{me['proj']:.1f}</em></div></div>"
+            f"<div class='rf-w'><small>YOUR WIN CHANCE</small><div class='rf-ring' style='--w:{win:.1f}'>"
+            f"<div class='big'>{win:.0f}%</div></div>{mv}"
+            f"<div class='rf-bar'><i style='width:{win:.1f}%'></i></div>{gap_html}</div>"
+            f"<div class='rf-s r'><b>{H.escape(op['team'])}</b><small>{H.escape(op['who'])} · {op['left']} still to play</small>"
+            f"<div class='n {'' if op['now'] > me['now'] else 'lo'}'>{op['now']:.1f}</div>"
+            f"<div class='pj'>projected <em>{op['proj']:.1f}</em></div></div></div>")
+
+
+def rf_board_html(info, prev_win=None):
+    import html as H
+
+    def col(s, label):
+        out = [f"<div class='rf-ch'><span>{H.escape(label)}</span><span>pts · proj</span></div>"]
+        for r in sorted(s["rows"], key=lambda r: -r["pts"]):
+            cls = "on" if 0 < r["rem"] < 1 else ("done" if r["rem"] <= 0.001 else "")
+            if r["pts"] >= r["proj"] > 0:
+                cls += " beat"
+            out.append(f"<div class='rf-r {cls}'><span class='ps'>{H.escape(r['pos'])}</span><span class='rfn'>{H.escape(r['name'])}</span>"
+                       f"<span class='v'>{r['pts']:.1f}</span><span class='pr'>proj {r['proj']:.1f}</span></div>")
+        return "<div class='rf-col'>" + "".join(out) + "</div>"
+    idx = next((i for i, L in enumerate(RF_LEAGUES) if L["id"] == info["L"]["id"]), 0)
+    k = _rf_style_pick("board", idx)
+    stamp = datetime.now(UK).strftime("%H:%M")
+    inner = (_rf_head(info, f"● LIVE · {stamp}") + _rf_mu_html(info, prev_win)
+             + f"<div class='rf-l'>{col(info['me'], 'You · ' + info['me']['team'])}"
+               f"{col(info['op'], info['op']['who'] + ' · ' + info['op']['team'])}</div>")
+    return _card(f"--a:{info['L']['c']};--h:{info['L']['c']};--lc:{info['L']['c']}", _rf_style_wrap(k, inner), None,
+                 V4_CSS + RF_CSS + _rf_style_css() + "body,.card{width:1000px!important}", width=1000)
+
+
+def rf_play_html(info, event, play, td, inv, prev_win):
+    import html as H
+    a_s, h_s = int(num(play.get("awayScore"))), int(num(play.get("homeScore")))
+    q = (play.get("period") or {}).get("number", 0)
+    clk = (play.get("clock") or {}).get("displayValue", "")
+    abbr = (play.get("team") or {}).get("abbreviation", "")
+    fg = (play.get("type") or {}).get("abbreviation") == "FG"
+    plus = 3 if fg else None
+    big = None
+    try:
+        big = (f"{td.get('yds')}-YARD FG" if fg else _td_yards_label(td))
+    except Exception:  # noqa: BLE001
+        pass
+    rows = []
+    for x in inv:
+        r = x["row"]
+        beat = " · 🔥 past projection" if r["pts"] >= r["proj"] > 0 else ""
+        rows.append(f"<div class='rf-p {'you' if x['side'] == 'me' else 'opp'}'><span class='tag'>{'YOU' if x['side'] == 'me' else H.escape(info['op']['who'][:12].upper())}</span>"
+                    f"<div><b>{H.escape(r['name'])}</b><small>{H.escape(r['pos'])} · {H.escape(x['what'])} · now {r['pts']:.1f} "
+                    f"(proj {r['proj']:.1f}){beat}</small></div>"
+                    f"<div class='d'>+{x['pts']:.1f}<small>this play</small></div></div>")
+    k = _rf_style_pick("play")
+    inner = (_rf_head(info, "FIELD GOAL" if fg else "TOUCHDOWN")
+             + score_hero(event, a_s, h_s, f"{'OT' if q > 4 else 'Q' + str(q)} · {clk}", "", hot=abbr, plus=plus, big=big)
+             + f"<div class='rf-rows'>{''.join(rows)}</div>" + _rf_mu_html(info, prev_win))
+    return _card(f"--a:{info['L']['c']};--h:{info['L']['c']};--lc:{info['L']['c']}", _rf_style_wrap(k, inner), None,
+                 V4_CSS + TD5_CSS + SB_CSS + RF_CSS + _rf_style_css() + "body,.card{width:1000px!important}", width=1000)
+
+
+_rf_commands_live = _rf_commands
+
+
+def _rf_commands(st):
+    """Adds '@Donald Pins style 7' (keep style 7) and '@Donald Pins style auto' (rotate again) to live on/off."""
+    if not BOT_TOKEN:
+        return
+    s = _rf_state(st)
+    last = s.get("cmd_last")
+    if last:
+        code, msgs = discord_api("GET", f"/channels/{RF_CHANNEL}/messages?after={last}&limit=20")
+        if code == 200 and msgs:
+            for m in sorted(msgs, key=lambda x: int(x["id"])):
+                if (m.get("author") or {}).get("bot"):
+                    continue
+                txt = (m.get("content") or "").lower()
+                mm = re.search(r"\bstyles?\s+(\d{1,2}|auto|rotate|random)\b", txt)
+                if not mm:
+                    continue
+                if mm.group(1).isdigit() and 1 <= int(mm.group(1)) <= len(RF_STYLES):
+                    n = int(mm.group(1))
+                    s["style_lock"] = n
+                    s["boards"] = {k: dict(v, t=0) for k, v in (s.get("boards") or {}).items()}   # restyle now
+                    _rf_text(st, f"🎨 **Style {n} · {RF_STYLES[n - 1][0]}** kept for every #rick-only card. "
+                                 f"Say `@Donald Pins style auto` to rotate through all {len(RF_STYLES)} again.")
+                elif not mm.group(1).isdigit():
+                    s.pop("style_lock", None)
+                    _rf_text(st, f"🎨 **Styles rotating again:** a new look every 30 minutes, {len(RF_STYLES)} in total.")
+    return _rf_commands_live(st)
+
+
+_rick_feed_tick_styles = rick_feed_tick
+
+
+def rick_feed_tick(st):
+    _RF["s"] = _rf_state(st)
+    k = int(time.time() // RF_STYLE_EVERY)
+    if _RF["s"].get("style_slot") != k and not _RF["s"].get("style_lock"):
+        _RF["s"]["style_slot"] = k                     # new 30-minute style: the live boards restyle straight away
+        for v in (_RF["s"].get("boards") or {}).values():
+            v["t"] = 0
+    return _rick_feed_tick_styles(st)
 
 
 if __name__ == "__main__":
