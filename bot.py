@@ -17503,10 +17503,18 @@ def _ix_edit(ix, content, png=None, name="playoffs.png"):
         body, ctype = _post_body(pl, {name: png})
     else:
         body, ctype = json.dumps(pl).encode(), "application/json"
-    req = urllib.request.Request(f"https://discord.com/api/v10/webhooks/{ix['application_id']}/{ix['token']}/messages/@original",
-                                 data=body, method="PATCH",
-                                 headers={"Content-Type": ctype, "User-Agent": "DiscordBot (sports-bot, 1.0)"})
-    urllib.request.urlopen(req, timeout=30).read()
+    base = f"https://discord.com/api/v10/webhooks/{ix['application_id']}/{ix['token']}"
+    errs = []
+    for url, method in ((f"{base}/messages/@original", "PATCH"), (f"{base}?wait=true", "POST")):   # edit, else follow-up
+        req = urllib.request.Request(url, data=body, method=method,
+                                     headers={"Content-Type": ctype, "User-Agent": "DiscordBot (sports-bot, 1.0)"})
+        try:
+            urllib.request.urlopen(req, timeout=30).read()
+            return True
+        except urllib.error.HTTPError as e:
+            errs.append(f"{method} {e.code} {e.read().decode(errors='ignore')[:160]}")
+    _log_plain(f"/playoffs reply failed: {' | '.join(errs)}")
+    return False
 
 
 def _po_card():
@@ -17537,11 +17545,15 @@ def _slash_handle(ix):
         got = _po_card()
         png = render_card(_inject_headline(got[0], got[1])) if got else None
         if png:
-            _ix_edit(ix, f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}", png)
-            _log_plain(f"/playoffs for {by}: posted")
+            txt = f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}"
+            if _ix_edit(ix, txt, png):
+                _log_plain(f"/playoffs for {by}: posted")
+            elif discord(NFL_HOOK, [], "playoffs.png", content=txt, files={"playoffs.png": png}):
+                _log_plain(f"/playoffs for {by}: posted to the channel instead")
             return
     except Exception as e:  # noqa: BLE001
-        _log_plain(f"/playoffs for {by}: {e}")
+        import traceback
+        _log_plain(f"/playoffs for {by}: {e} · {traceback.format_exc()[-400:]}")
     _PO["posted"] = 0.0
     _ix_edit(ix, "Couldn't build the playoff odds just now, try again in a minute.")
 
