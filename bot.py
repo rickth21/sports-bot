@@ -17529,6 +17529,36 @@ def _po_card():
     return playoff_race_html(ctx, prev, now.strftime("%a %-d %b · %H:%M")), _race_embed(ctx, prev), now
 
 
+PO_FRESH_FOR = 120                                       # a card up to 2 min old counts as up to date
+PO_PREWARM_EVERY = 150
+
+
+def _po_fresh(max_age=PO_FRESH_FOR):
+    """The playoff card as a ready image: the kept copy if it's recent enough, otherwise built now."""
+    c = _PO.get("cache")
+    if c and time.time() - c[0] < max_age:
+        return c[1], c[2]
+    t0 = time.time()
+    got = _po_card()
+    png = render_card(_inject_headline(got[0], got[1])) if got else None
+    if png:
+        _PO["cache"] = (time.time(), got, png)
+    _log_plain(f"/playoffs: card built in {time.time() - t0:.1f}s")
+    return got, png
+
+
+def _po_prewarm():
+    """While NFL games are on (odds move every few minutes), keep a fresh card ready so /playoffs answers at once."""
+    while True:
+        try:
+            ev = fetch("football/nfl/scoreboard").get("events", [])
+            if any(e["status"]["type"]["state"] == "in" for e in ev):
+                _po_fresh(PO_PREWARM_EVERY - 30)
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"/playoffs prewarm: {e}")
+        time.sleep(PO_PREWARM_EVERY)
+
+
 def _slash_handle(ix):
     name = ((ix.get("data") or {}).get("name") or "")
     if name != "playoffs":
@@ -17542,8 +17572,7 @@ def _slash_handle(ix):
     _PO["posted"] = time.time()
     _ix_reply(ix, {"type": 5})                            # "Donald Pins is thinking…" while the card is built
     try:
-        got = _po_card()
-        png = render_card(_inject_headline(got[0], got[1])) if got else None
+        got, png = _po_fresh()
         if png:
             txt = f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}"
             if _ix_edit(ix, txt, png):
@@ -17631,6 +17660,7 @@ _main_slash = main
 def main():
     if os.environ.get("KEEPALIVE") == "1" and NFL_HOOK and BOT_TOKEN and not DRY_RUN:
         _threading.Thread(target=_slash_loop, name="slash-cmds", daemon=True).start()
+        _threading.Thread(target=_po_prewarm, name="playoffs-prewarm", daemon=True).start()
     return _main_slash()
 
 
