@@ -17387,6 +17387,240 @@ def main():
         threading.Thread(target=_po_loop, name="playoffs-cmd", daemon=True).start()
     return _main_po()
 
+# ===================================================================== /playoffs slash command (6 Dec 2026)
+# Discord won't give this bot the "Message Content Intent" (its server has 10,000+ members), so plain "!playoffs"
+# can't be read. A slash command needs no intent: /playoffs shows up in Discord's "/" menu for everyone. The bot keeps
+# one small connection open to Discord (the gateway, standard library only, no intents) just to hear /playoffs, then
+# answers with the live playoff race card. Same 60 s limit as before: a repeat within a minute gets a private
+# "just posted" note instead of a second card.
+
+import base64 as _b64
+import socket as _socket
+import ssl as _ssl
+import struct as _struct
+
+SLASH_CMDS = [{"name": "playoffs", "type": 1,
+               "description": "Live playoff odds for the Rickth21 League (NFL), up to date right now"}]
+
+
+class _WS:
+    """Just enough of a websocket client for Discord's gateway (text frames, ping/pong, close)."""
+
+    def __init__(self, url):
+        u = urllib.parse.urlparse(url)
+        host, path = u.hostname, (u.path or "/") + (f"?{u.query}" if u.query else "")
+        raw = _socket.create_connection((host, 443), timeout=30)
+        self.s = _ssl.create_default_context().wrap_socket(raw, server_hostname=host)
+        key = _b64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                        f"User-Agent: DiscordBot (sports-bot, 1.0)\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            c = self.s.recv(1)
+            if not c:
+                raise ConnectionError("gateway closed during handshake")
+            head += c
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise ConnectionError(f"gateway handshake refused: {head[:80]!r}")
+        self.buf, self.lock = b"", _threading.Lock()
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            c = self.s.recv(65536)
+            if not c:
+                raise ConnectionError("gateway connection dropped")
+            self.buf += c
+        d, self.buf = self.buf[:n], self.buf[n:]
+        return d
+
+    def recv(self):
+        msg = b""
+        while True:
+            b1, b2 = self._read(2)
+            op, ln = b1 & 0x0F, b2 & 0x7F
+            if ln == 126:
+                ln = _struct.unpack(">H", self._read(2))[0]
+            elif ln == 127:
+                ln = _struct.unpack(">Q", self._read(8))[0]
+            mask = self._read(4) if b2 & 0x80 else None
+            data = self._read(ln)
+            if mask:
+                data = bytes(x ^ mask[i % 4] for i, x in enumerate(data))
+            if op == 8:
+                code = _struct.unpack(">H", data[:2])[0] if len(data) >= 2 else 0
+                raise ConnectionError(f"gateway closed ({code} {data[2:80].decode(errors='ignore')})")
+            if op == 9:
+                self.send(data, 0xA)
+                continue
+            if op == 0xA:
+                continue
+            msg += data
+            if b1 & 0x80:
+                return msg.decode()
+
+    def send(self, data, op=1):
+        data = data.encode() if isinstance(data, str) else data
+        n = len(data)
+        hdr = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + _struct.pack(">H", n)
+                                    if n < 65536 else bytes([0x80 | 127]) + _struct.pack(">Q", n))
+        m = os.urandom(4)
+        with self.lock:
+            self.s.sendall(hdr + m + bytes(x ^ m[i % 4] for i, x in enumerate(data)))
+
+    def close(self):
+        try:
+            self.s.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _slash_register():
+    code, app = discord_api("GET", "/oauth2/applications/@me")
+    ch = _po_channel()
+    code2, chan = discord_api("GET", f"/channels/{ch}") if ch else (0, None)
+    if code != 200 or code2 != 200:
+        _log_plain(f"/playoffs: can't register ({code}/{code2})")
+        return None
+    _PO["app"], _PO["guild"] = app["id"], chan["guild_id"]
+    for c in SLASH_CMDS:                                  # create or update by name; other commands untouched
+        rc, _ = discord_api("POST", f"/applications/{app['id']}/guilds/{chan['guild_id']}/commands", c)
+        _log_plain(f"/playoffs: command /{c['name']} {'ready' if rc in (200, 201) else f'not registered ({rc})'}")
+    return app["id"]
+
+
+def _ix_reply(ix, payload):
+    req = urllib.request.Request(f"https://discord.com/api/v10/interactions/{ix['id']}/{ix['token']}/callback",
+                                 data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": "DiscordBot (sports-bot, 1.0)"})
+    urllib.request.urlopen(req, timeout=10).read()
+
+
+def _ix_edit(ix, content, png=None, name="playoffs.png"):
+    pl = {"content": content}
+    if png:
+        pl["attachments"] = [{"id": 0, "filename": name}]
+        body, ctype = _post_body(pl, {name: png})
+    else:
+        body, ctype = json.dumps(pl).encode(), "application/json"
+    req = urllib.request.Request(f"https://discord.com/api/v10/webhooks/{ix['application_id']}/{ix['token']}/messages/@original",
+                                 data=body, method="PATCH",
+                                 headers={"Content-Type": ctype, "User-Agent": "DiscordBot (sports-bot, 1.0)"})
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def _po_card():
+    import copy
+    st = copy.deepcopy(_NFL_ST.get("st") or load_state())   # read-only copy: never touches the main loop's state
+    events = fetch("football/nfl/scoreboard").get("events", [])
+    ctx = nfl_ctx(st, events)
+    if not ctx:
+        return None
+    prev = st.get("race_snap") or {}
+    now = datetime.now(UK)
+    return playoff_race_html(ctx, prev, now.strftime("%a %-d %b · %H:%M")), _race_embed(ctx, prev), now
+
+
+def _slash_handle(ix):
+    name = ((ix.get("data") or {}).get("name") or "")
+    if name != "playoffs":
+        return
+    u = (ix.get("member") or {}).get("user") or ix.get("user") or {}
+    by = u.get("global_name") or u.get("username") or "someone"
+    if time.time() - _PO["posted"] < PO_CMD_COOLDOWN:
+        _ix_reply(ix, {"type": 4, "data": {"flags": 64, "content": "📈 Playoff odds were posted under a minute ago, "
+                                                                   "just scroll up a little."}})
+        return
+    _PO["posted"] = time.time()
+    _ix_reply(ix, {"type": 5})                            # "Donald Pins is thinking…" while the card is built
+    try:
+        got = _po_card()
+        png = render_card(_inject_headline(got[0], got[1])) if got else None
+        if png:
+            _ix_edit(ix, f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}", png)
+            _log_plain(f"/playoffs for {by}: posted")
+            return
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"/playoffs for {by}: {e}")
+    _PO["posted"] = 0.0
+    _ix_edit(ix, "Couldn't build the playoff odds just now, try again in a minute.")
+
+
+def _gateway_once():
+    code, g = discord_api("GET", "/gateway/bot")
+    url = (g or {}).get("url") or "wss://gateway.discord.gg"
+    ws = _WS(f"{url}/?v=10&encoding=json")
+    alive = {"on": True, "seq": None, "ack": True}
+    try:
+        hello = json.loads(ws.recv())
+        every = hello["d"]["heartbeat_interval"] / 1000
+        ws.s.settimeout(every * 2 + 15)
+
+        def beat():
+            time.sleep(every * _random.random())
+            while alive["on"]:
+                if not alive["ack"]:
+                    ws.close()                              # no reply to the last heartbeat: reconnect
+                    return
+                alive["ack"] = False
+                try:
+                    ws.send(json.dumps({"op": 1, "d": alive["seq"]}))
+                except Exception:  # noqa: BLE001
+                    return
+                time.sleep(every)
+        _threading.Thread(target=beat, name="gateway-beat", daemon=True).start()
+        ws.send(json.dumps({"op": 2, "d": {"token": BOT_TOKEN, "intents": 0,
+                                           "properties": {"os": "linux", "browser": "sports-bot", "device": "sports-bot"}}}))
+        while True:
+            p = json.loads(ws.recv())
+            if p.get("s") is not None:
+                alive["seq"] = p["s"]
+            op = p.get("op")
+            if op == 11:
+                alive["ack"] = True
+            elif op == 1:
+                ws.send(json.dumps({"op": 1, "d": alive["seq"]}))
+            elif op in (7, 9):
+                return f"gateway asked us to reconnect (op {op})"
+            elif op == 0 and p.get("t") == "READY":
+                _log_plain("/playoffs: connected to Discord, listening")
+            elif op == 0 and p.get("t") == "INTERACTION_CREATE":
+                _threading.Thread(target=_slash_safe, args=(p["d"],), daemon=True).start()
+    finally:
+        alive["on"] = False
+        ws.close()
+
+
+def _slash_safe(ix):
+    try:
+        _slash_handle(ix)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"/playoffs: {e}")
+
+
+def _slash_loop():
+    wait = 5
+    while not _slash_register():
+        time.sleep(300)
+    while True:
+        t0 = time.time()
+        try:
+            why = _gateway_once()
+        except Exception as e:  # noqa: BLE001
+            why = str(e)
+        wait = 5 if time.time() - t0 > 600 else min(wait * 2, 300)   # quick retry after a long session, slower if flapping
+        _log_plain(f"/playoffs: {why} · reconnecting in {wait}s")
+        time.sleep(wait + _random.random() * 3)
+
+
+_main_slash = main
+
+
+def main():
+    if os.environ.get("KEEPALIVE") == "1" and NFL_HOOK and BOT_TOKEN and not DRY_RUN:
+        _threading.Thread(target=_slash_loop, name="slash-cmds", daemon=True).start()
+    return _main_slash()
+
 
 if __name__ == "__main__":
     main()
