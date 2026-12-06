@@ -14740,8 +14740,7 @@ def _slp_name(pid, players):
     pl = players.get(pid) or {}
     if (pl.get("position") == "DEF") or not pl.get("full_name"):
         return f"{pl.get('last_name') or pid} D/ST"
-    first, last = pl.get("first_name") or "", pl.get("last_name") or short_name(pl["full_name"])
-    return f"{first[:1]}. {last}" if first else last
+    return pl["full_name"]                       # Rick (6 Dec): full names, not "B. Young"
 
 
 def _slp_slots():
@@ -14945,6 +14944,13 @@ def nfl_live_pages(stamp, title, events, state_at, scoring, live, ol, base, prev
         log(f"Sleeper-style cards: projections unavailable ({ex})")
         pr = {}
     pairs = _slp_order(live, ol, pr)
+    seen_sp, uniq = set(), []                     # one line per play, even if two data sources both reported it
+    for x in scoring or []:
+        k = (str(x.get("who")), str(x.get("what")))
+        if k not in seen_sp:
+            seen_sp.add(k)
+            uniq.append(x)
+    scoring = uniq
     pages = [_slp_scores_page(stamp, events, state_at, scoring, live, ol, prev, delta)]
     chunks = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
     for i, ch in enumerate(chunks):
@@ -16767,12 +16773,19 @@ def rick_feed_tick(st):
         except Exception as ex:  # noqa: BLE001
             _log_plain(f"rick feed summary: {ex}")
             continue
-        for p in summ.get("scoringPlays") or []:
+        sps = summ.get("scoringPlays") or []
+        if summ.get("_source") == "sleeper" and not sps:
+            continue                                   # no play data from this source: wait for one that has it
+        scanned = s.setdefault("scanned", [])
+        game_first = e["id"] not in scanned            # first real play data for this game: what's already
+        for p in sps:                                  # happened counts as seen, only new plays post
             key = f"{e['id']}:{p.get('id')}"
-            if key in s["seen"]:
+            key2 = f"{e['id']}|{(p.get('team') or {}).get('abbreviation')}|{(p.get('period') or {}).get('number')}|" \
+                   f"{(p.get('clock') or {}).get('displayValue')}"
+            if key in s["seen"] or key2 in s["seen"]:
                 continue
-            if first_run:
-                s["seen"].append(key)
+            if first_run or game_first:
+                s["seen"] += [key, key2]
                 continue
             s["first"].setdefault(key, time.time())
             delay = spoiler_delay() if "spoiler_delay" in globals() else 60
@@ -16802,9 +16815,16 @@ def rick_feed_tick(st):
                 if _rf_post(st, rf_play_html(info, e, p, td, inv, prev), embed, "matchup.png"):
                     s["win"][lid] = info["win"]
                     _log_plain(f"rick feed: posted {info['L']['short']} play {p.get('id')}")
-            s["seen"].append(key)
+            s["seen"] += [key, key2]
             s["first"].pop(key, None)
-    s["seen"] = s["seen"][-600:]
+            try:
+                save_state(st)                         # a restart can never post the same play twice
+            except Exception:  # noqa: BLE001
+                pass
+        if e["id"] not in scanned:
+            scanned.append(e["id"])
+            del scanned[:-60]
+    s["seen"] = s["seen"][-1200:]
     s["primed"] = True
     # the live matchup cards: one per league, edited every few minutes while games are on
     for info in infos:
@@ -16848,6 +16868,27 @@ def run_nfl(st, date=None, force=False):
             _log_plain(f"rick feed: {e}")
     return active
 
+
+
+
+# ---- Sunday-window matchup cards: easier to read (Rick, 6 Dec: "clear, easy, not so dull … full names of players")
+SLP_READ_CSS = (
+    "body,.card{width:1680px!important}"
+    ".pc span{font-size:20px!important;font-weight:700!important;color:#f4f6fa!important}"
+    ".pc b{font-size:22px!important;font-weight:900!important}"
+    ".pc.no span{color:#a4aec0!important;font-weight:600!important}.pc.no b{color:#7d879b!important}"
+    ".pc .pv small{font-size:14px!important;color:#aab4c6!important}.pc .pv small i{color:#e6ebf3!important}"
+    ".pc.hi b{color:#3ddc97!important}.pc.hi span{color:#ffffff!important}"
+    ".pc .on{width:9px!important;height:9px!important;box-shadow:0 0 8px #3ddc97}"
+    ".row:has(.on){background:rgba(61,220,151,.08)!important}"
+    ".tn b{font-size:23px!important}.tn small{font-size:15.5px!important;color:#b3bccc!important}"
+    ".sc .sv span{font-size:46px!important}.sc .sv small{font-size:16px!important;color:#b3bccc!important}"
+    ".sl{font-size:13.5px!important;width:56px!important}")
+_slp_page_plain = _slp_page
+
+
+def _slp_page(body):
+    return _slp_page_plain(body).replace("</style>", SLP_READ_CSS + "</style>", 1)
 
 
 if __name__ == "__main__":
