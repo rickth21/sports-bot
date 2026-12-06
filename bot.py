@@ -15059,8 +15059,8 @@ NET_UA = "R21SportsBot/1.0 (+https://github.com/rickth21/sports-bot; fantasy lea
 # host -> (seconds per request on average, burst, hourly cap)
 HOST_RULES = {
     "site.api.espn.com": (30, 4, 120), "site.web.api.espn.com": (12, 6, 300), "sports.core.api.espn.com": (40, 3, 60),
-    "cdn.espn.com": (30, 3, 90), "api.thescore.com": (12, 6, 240), "api.sleeper.app": (2, 20, 1200),
-    "api.sleeper.com": (2, 20, 1200), "prod-public-api.livescore.com": (30, 3, 90), "api.fantasycalc.com": (60, 2, 20),
+    "cdn.espn.com": (30, 3, 90), "api.thescore.com": (12, 6, 240), "api.sleeper.app": (0.5, 40, 6000),
+    "api.sleeper.com": (0.5, 40, 6000), "prod-public-api.livescore.com": (30, 3, 90), "api.fantasycalc.com": (60, 2, 20),
 }
 NET_DEFAULT_RULE = (10, 4, 200)
 COOL_BLOCK = (2 * 3600, 6 * 3600, 24 * 3600)      # 403 / 429 / 451: they told us to go away
@@ -15161,7 +15161,8 @@ def _net_get(url, ttl, fp=None, stale_ok=True, tries=2):
         if ent and stale_ok:
             return ent["data"]
         # never stall the loop: only the main game feeds may wait briefly for their next turn
-        if wait > 10 or host not in ("site.api.espn.com", "site.web.api.espn.com", "cdn.espn.com", "api.thescore.com"):
+        if wait > 10 or (wait > 2 and host not in ("site.api.espn.com", "site.web.api.espn.com", "cdn.espn.com",
+                                                   "api.thescore.com")):
             raise SourceDown(f"{host}: over budget, next request in {int(wait)} s")
         time.sleep(wait)
         h["tokens"] = 1.0
