@@ -16583,17 +16583,25 @@ def _rf_league(L, week, events):
             pj = float(proj.get(pid) or 0)
             if (p.get("injury_status") or "") in ("Out", "IR", "Sus", "PUP", "NA", "DNR") and not pts.get(pid):
                 pj = 0.0                               # ruled out: no projected points, like the Sleeper app
+            lf = pj * rem
             if rem > 0.001:
-                items.append((pj, rem))
+                try:
+                    got = _live_left(pid, sc, rem, week) if "_live_left" in globals() else None
+                except Exception:  # noqa: BLE001
+                    got = None
+                lf = lf if got is None else got
+                items.append((pj, rem, lf))
                 left += 1
+                if rem < 0.999:                        # in a game now: show the live projection, like the app
+                    pj = pts.get(pid, 0.0) + lf
             nm = p.get("full_name") or (f"{tm} D/ST" if pid.isalpha() else pid)
             slot = slots[si] if si < len(slots) else ""
             rows.append({"pid": pid, "name": nm, "slot": _RF_SLOT.get(slot, slot),
                          "pos": p.get("position") or ("DEF" if pid.isalpha() else ""),
                          "team": tm, "pts": pts.get(pid, 0.0), "proj": pj, "rem": rem})
         now = float(m.get("points") or sum(pts.get(r["pid"], 0) for r in rows))
-        mu = sum(pj * f for pj, f in items)
-        var = sum(((a_ + b_ * pj) ** 2) * f for pj, f in items) + (team_ * mu) ** 2
+        mu = sum(lf for _, _, lf in items)
+        var = sum(((a_ + b_ * pj) ** 2) * f for pj, f, _ in items) + (team_ * mu) ** 2
         name = (u.get("metadata") or {}).get("team_name") or u.get("display_name") or "?"
         return {"who": "You" if mine else (u.get("display_name") or "Opponent"), "team": name, "now": now,
                 "proj": now + mu, "var": var, "left": left, "rows": rows}
@@ -17662,6 +17670,92 @@ def main():
         _threading.Thread(target=_slash_loop, name="slash-cmds", daemon=True).start()
         _threading.Thread(target=_po_prewarm, name="playoffs-prewarm", daemon=True).start()
     return _main_slash()
+
+# ===================================================================== live projections the Sleeper way (6 Dec 2026)
+# Rick: "the projections look different on my phone to what you say, check them". Worked out from his Sleeper
+# screenshots (10 players mid-game, 2 leagues): for a player whose game is on, Sleeper's projection is, stat by stat,
+#   what he has + max(projected - what he has, 15% of projected) x share of the game left
+# (players not started = full pre-game projection, finished = actual points, both already matched). This reproduces
+# the app within ~0.3 pts for 9 of the 10 players, where "pre-game projection x time left" was up to 5 pts out.
+# Used by the #rick-only boards and by the live win chance / playoff odds (_nfl_expected).
+
+SLP_LEFT_MIN = 0.15
+_SLP_WK = {}
+
+
+def _slp_week(kind, week):
+    """{sleeper pid: stats} for the week: kind 'projections' (pre-game) or 'stats' (live, refreshed every minute)."""
+    k = (kind, int(week))
+    hit = _SLP_WK.get(k)
+    if hit and time.time() - hit[0] < (60 if kind == "stats" else 1800):
+        return hit[1]
+    season = (fetch_url(f"{SLEEPER}/state/nfl") or {}).get("season")
+    rows = fetch_url(f"https://api.sleeper.app/{kind}/nfl/{season}/{week}?season_type=regular") or []
+    out = {str(r.get("player_id")): (r.get("stats") or {}) for r in rows}
+    if out or not hit:
+        _SLP_WK[k] = (time.time(), out)
+    return out if out else (hit[1] if hit else {})
+
+
+def _slp_sc(sc):
+    sc = dict(sc or {})
+    sc.setdefault("fgm_50p", sc.get("fgm_50_59", 0))
+    return sc
+
+
+def _live_left(pid, sc, rem, week):
+    """Points a starter is still expected to add, the way the Sleeper app counts it. None = no projection."""
+    if rem <= 0.001:
+        return 0.0
+    ps = _slp_week("projections", week).get(str(pid))
+    if ps is None:
+        return None
+    sc = _slp_sc(sc)
+    acts = _slp_week("stats", week).get(str(pid)) or {} if rem < 0.999 else {}
+    t = 0.0
+    for k, v in ps.items():
+        if k in sc and isinstance(v, (int, float)):
+            a = acts.get(k)
+            a = float(a) if isinstance(a, (int, float)) else 0.0
+            t += float(sc[k]) * (max(float(v) - a, float(v) * SLP_LEFT_MIN) if rem < 0.999 else float(v)) * rem
+    return t
+
+
+def _nfl_expected(live, week, gofteam, players):
+    """Per roster: (expected points still to come, variance), now and for the whole week. 'Now' uses the Sleeper
+    app's live projection for players in a game (see above); variance as before (_WB_SD)."""
+    try:
+        proj = nfl_projections(week) or {}
+    except Exception:  # noqa: BLE001
+        proj = {}
+    if not proj:
+        return None, None
+    sc = league_scoring("nfl")
+    a_, b_, team_ = globals().get("_WB_SD", {}).get("nfl", (2.0, 0.35, 0.10))
+    now_, week_ = {}, {}
+    for r, x in live["rosters"].items():
+        sts = [p for p in (x["starters"] or []) if p and p != "0"]
+        if not sts:
+            continue
+        known = [proj.get(p) for p in sts if proj.get(p) is not None]
+        fill = (sum(known) / len(known)) if known else 0.0
+        items_now, items_week = [], []
+        for p in sts:
+            pj = float(proj.get(p) if proj.get(p) is not None else fill)
+            e = gofteam.get((players.get(p) or {}).get("team")) or gofteam.get(p)
+            rem = (1 - game_elapsed(e)) if e is not None else 0.0
+            items_week.append((pj, 1.0, pj))
+            if rem > 0.001:
+                try:
+                    left = _live_left(p, sc, rem, week)
+                except Exception:  # noqa: BLE001
+                    left = None
+                items_now.append((pj, rem, pj * rem if left is None else left))
+        for out, items in ((now_, items_now), (week_, items_week)):
+            mu = sum(lf for _, _, lf in items)
+            var = sum(((a_ + b_ * pj) ** 2) * f for pj, f, _ in items) + (team_ * mu) ** 2
+            out[r] = (mu, max(var, 1e-6))
+    return now_, week_
 
 
 if __name__ == "__main__":
