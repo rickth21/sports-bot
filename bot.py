@@ -14986,7 +14986,8 @@ def _post_card(hook, html_text, content, embed, name):
     pngs = []
     for pg in pages:
         try:
-            png = _render_card_web(inline_images(pg), 1200)
+            mw = re.search(r"body,\.card\{width:(\d+)px!important", pg)   # the page's own width, never cropped
+            png = _render_card_web(inline_images(pg), int(mw.group(1)) if mw else 1200)
         except Exception as ex:  # noqa: BLE001
             log(f"Sleeper-style live card render failed: {ex}")
             png = None
@@ -15007,9 +15008,27 @@ def _post_card(hook, html_text, content, embed, name):
             ids.append(None)
             log(f"Sleeper-style live card {nm} not sent")
     st = _NFL_ST.get("st")
+    old = dict((st or {}).get("slp_live") or {})
     if st is not None and ch and all(ids):
         st["slp_live"] = {"ids": ids, "ch": str(ch), "hook": hook[-12:], "t": int(time.time())}
+    # 6 Dec 2026 (Rick: "when the live game windows are being posted, the last one should be deleted, this is to
+    # stop channel clog during games"): the new update is out, so the previous update's messages go
+    if old.get("ids") and old.get("hook") == hook[-12:]:
+        _slp_delete(hook, [m for m in old["ids"] if m and m not in ids])
     return True
+
+
+def _slp_delete(hook, mids):
+    for mid in mids:
+        try:
+            req = urllib.request.Request(f"{hook}/messages/{mid}", method="DELETE",
+                                         headers={"User-Agent": "DiscordBot (sports-bot, 1.0)"})
+            urllib.request.urlopen(req, timeout=15).read()
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                log(f"Sunday window: old update {mid} not deleted (HTTP {e.code})")
+        except Exception as e:  # noqa: BLE001
+            log(f"Sunday window: old update {mid} not deleted ({e})")
 
 
 def _slp_edit_last(hook, pngs, names, content):
