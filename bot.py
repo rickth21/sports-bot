@@ -16422,6 +16422,7 @@ RF_LEAGUES = [
     {"id": "1388567475548860416", "label": "CHUMPS DYNASTY", "short": "Chumps Dynasty", "c": "#f97316", "dot": "🟠"},
 ]
 RF_DELETE_AFTER = 6 * 3600
+_RF_SLOT = {"SUPER_FLEX": "SFLX", "IDP_FLEX": "IDP", "REC_FLEX": "FLEX", "WRRB_FLEX": "FLEX", "WRRB_WRT": "FLEX"}
 RF_BOARD_EVERY = 180
 _RF = {"proj": {}, "names": {}}
 
@@ -16561,6 +16562,7 @@ def _rf_league(L, week, events):
     orr = next(r for r in rosters if r["roster_id"] == om["roster_id"])
     players = sleeper_players("nfl")
     proj = _rf_proj(lid, sc, week)
+    slots = [x for x in (lg.get("roster_positions") or []) if x not in ("BN", "IR", "TAXI", "RES")]
     gofteam = {}
     for e in events:
         for t in teams_of(e):
@@ -16571,7 +16573,9 @@ def _rf_league(L, week, events):
         u = users.get(roster.get("owner_id")) or {}
         pts = {str(k): float(v or 0) for k, v in (m.get("players_points") or {}).items()}
         items, left, rows = [], 0, []
-        for pid in [p for p in (m.get("starters") or []) if p and p != "0"]:
+        for si, pid in enumerate(m.get("starters") or []):   # Sleeper's own lineup order (slot by slot)
+            if not pid or pid == "0":
+                continue
             p = players.get(pid) or {}
             tm = p.get("team") or (pid if pid.isalpha() else "")
             e = gofteam.get(tm)
@@ -16583,7 +16587,9 @@ def _rf_league(L, week, events):
                 items.append((pj, rem))
                 left += 1
             nm = p.get("full_name") or (f"{tm} D/ST" if pid.isalpha() else pid)
-            rows.append({"pid": pid, "name": nm, "pos": p.get("position") or ("DEF" if pid.isalpha() else ""),
+            slot = slots[si] if si < len(slots) else ""
+            rows.append({"pid": pid, "name": nm, "slot": _RF_SLOT.get(slot, slot),
+                         "pos": p.get("position") or ("DEF" if pid.isalpha() else ""),
                          "team": tm, "pts": pts.get(pid, 0.0), "proj": pj, "rem": rem})
         now = float(m.get("points") or sum(pts.get(r["pid"], 0) for r in rows))
         mu = sum(pj * f for pj, f in items)
@@ -17113,6 +17119,7 @@ RF_STYLE_BASE = """
  color:var(--acc2);padding:2px 2px 6px;border-bottom:2px solid var(--line);text-transform:uppercase}
 .rf-root .rf-r{grid-template-columns:40px 1fr 58px 70px!important;font-size:16px!important;padding:6px 2px!important;border-bottom:1px solid var(--line)!important}
 .rf-root .rf-r .ps{color:var(--acc)!important;font-size:12px!important}
+.rf-root .rf-r .rpos{font-style:normal;font-size:11px;font-weight:800;color:var(--mute);margin-left:4px}
 .rf-root .rf-r .rfn{color:var(--ink);font-weight:800}
 .rf-root .rf-r .v{color:var(--ink);font-family:var(--nfont,var(--font)),Inter,sans-serif;font-size:18px}
 .rf-root .rf-r .pr{color:var(--mute)!important;font-size:12.5px!important}
@@ -17193,11 +17200,13 @@ def rf_board_html(info, prev_win=None):
 
     def col(s, label):
         out = [f"<div class='rf-ch'><span>{H.escape(label)}</span><span>pts · proj</span></div>"]
-        for r in sorted(s["rows"], key=lambda r: -r["pts"]):
+        for r in s["rows"]:                            # same order as the Sleeper app: lineup slot by slot
             cls = "on" if 0 < r["rem"] < 1 else ("done" if r["rem"] <= 0.001 else "")
             if r["pts"] >= r["proj"] > 0:
                 cls += " beat"
-            out.append(f"<div class='rf-r {cls}'><span class='ps'>{H.escape(r['pos'])}</span><span class='rfn'>{H.escape(r['name'])}</span>"
+            sl = r.get("slot") or r["pos"]
+            out.append(f"<div class='rf-r {cls}'><span class='ps'>{H.escape(sl)}</span><span class='rfn'>{H.escape(r['name'])}"
+                       + (f" <i class='rpos'>{H.escape(r['pos'])}</i>" if sl != r["pos"] else "") + "</span>"
                        f"<span class='v'>{r['pts']:.1f}</span><span class='pr'>proj {r['proj']:.1f}</span></div>")
         return "<div class='rf-col'>" + "".join(out) + "</div>"
     idx = next((i for i, L in enumerate(RF_LEAGUES) if L["id"] == info["L"]["id"]), 0)
