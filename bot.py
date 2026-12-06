@@ -2212,7 +2212,8 @@ def _history(sport, upto):
     return _HIST[k]
 
 
-def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=4000, frac_override=None, left_override=None):
+def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=4000, frac_override=None, left_override=None,
+                 exp_override=None):
     """Monte Carlo for the current week + rest of season.
     teams_left: NFL teams whose games are still to come/in progress (None = whole week still to play).
     Returns {rid: dict(win, po, po_w, po_l, title, cur, left, base_po)}."""
@@ -2263,8 +2264,11 @@ def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=400
         pf = {r: rec[r]["pf"] for r in rids}
         won = {}
         for a, b in live["pairs"]:
-            fa = cur[a] + rnd.gauss(mean[a] * frac[a], sd * frac[a] ** 0.5)
-            fb = cur[b] + rnd.gauss(mean[b] * frac[b], sd * frac[b] ** 0.5)
+            # this week: the players' own projections for whoever is still to play (6 Dec 2026: the season average
+            # times "share of starters left" made a team with one big early score look better than it was)
+            ea, eb = (exp_override or {}).get(a), (exp_override or {}).get(b)
+            fa = cur[a] + (rnd.gauss(ea[0], ea[1] ** 0.5) if ea else rnd.gauss(mean[a] * frac[a], sd * frac[a] ** 0.5))
+            fb = cur[b] + (rnd.gauss(eb[0], eb[1] ** 0.5) if eb else rnd.gauss(mean[b] * frac[b], sd * frac[b] ** 0.5))
             pf[a] += fa
             pf[b] += fb
             win = a if fa >= fb else b
@@ -2804,6 +2808,38 @@ def espn_topup(live, events):
     return live
 
 
+def _nfl_expected(live, week, gofteam, players):
+    """Per roster: (expected points still to come, variance) from Sleeper projections, now and for the whole week.
+    Same spread formula as the weekly board (_WB_SD). None for a roster when projections aren't available."""
+    try:
+        proj = nfl_projections(week) or {}
+    except Exception:  # noqa: BLE001
+        proj = {}
+    if not proj:
+        return None, None
+    a_, b_, team_ = globals().get("_WB_SD", {}).get("nfl", (2.0, 0.35, 0.10))
+    now_, week_ = {}, {}
+    for r, x in live["rosters"].items():
+        sts = [p for p in (x["starters"] or []) if p and p != "0"]
+        if not sts:
+            continue
+        known = [proj.get(p) for p in sts if proj.get(p) is not None]
+        fill = (sum(known) / len(known)) if known else 0.0          # a starter with no projection: team's typical one
+        items_now, items_week = [], []
+        for p in sts:
+            pj = float(proj.get(p) if proj.get(p) is not None else fill)
+            e = gofteam.get((players.get(p) or {}).get("team")) or gofteam.get(p)
+            rem = (1 - game_elapsed(e)) if e is not None else 0.0
+            items_week.append((pj, 1.0))
+            if rem > 0.001:
+                items_now.append((pj, rem))
+        for out, items in ((now_, items_now), (week_, items_week)):
+            mu = sum(pj * f for pj, f in items)
+            var = sum(((a_ + b_ * pj) ** 2) * f for pj, f in items) + (team_ * mu) ** 2
+            out[r] = (mu, max(var, 1e-6))
+    return now_, week_
+
+
 def nfl_ctx(st, events):
     """Live league context: Sleeper week, matchups, live outlook and the week-start baseline."""
     live = league_live("nfl")
@@ -2831,10 +2867,12 @@ def nfl_ctx(st, events):
         left[r] = lft
     week = live["week"]
     teams_left = {k for k, e in gofteam.items() if game_elapsed(e) < 1}
-    ol = week_outlook("nfl", week, live, teams_left=teams_left, frac_override=frac, left_override=left)
+    exp_now, exp_week = _nfl_expected(live, week, gofteam, players)
+    ol = week_outlook("nfl", week, live, teams_left=teams_left, frac_override=frac, left_override=left,
+                      exp_override=exp_now)
     bases = st.setdefault("nfl_base", {})
     if str(week) not in bases:
-        b = week_outlook("nfl", week, live, teams_left=None)
+        b = week_outlook("nfl", week, live, teams_left=None, exp_override=exp_week)
         bases.clear()
         bases[str(week)] = {str(r): {"po": v["po"], "win": v["win"], "title": v["title"]} for r, v in b.items()}
     base = {r: bases[str(week)].get(str(r), ol[r]) for r in ol}
