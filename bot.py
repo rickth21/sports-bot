@@ -17291,6 +17291,102 @@ def rick_feed_tick(st):
             v["t"] = 0
     return _rick_feed_tick_styles(st)
 
+# ===================================================================== !playoffs in #fantasy (6 Dec 2026)
+# Rick: "make it a command in that channel like !playoffs to bring it up for the NFL and let anyone do it and it
+# should be up to date". Anyone in #fantasy can type !playoffs (or "@Donald Pins playoffs"): the playoff race card is
+# rebuilt from live Sleeper data at that moment and posted. A small background loop checks the channel every ~12 s,
+# so it answers even when no games are on. One card per 60 s at most, so it can't be used to flood the channel.
+# Note: plain "!playoffs" is only visible to the bot with Discord's "Message Content Intent" switched on for it;
+# messages that @mention the bot are always visible.
+
+PO_CMD_EVERY = 12
+PO_CMD_COOLDOWN = 60
+_PO = {"ch": None, "last": None, "posted": 0.0}
+
+
+def _po_channel():
+    if _PO["ch"]:
+        return _PO["ch"]
+    try:
+        req = urllib.request.Request(NFL_HOOK, headers={"User-Agent": "DiscordBot (sports-bot, 1.0)"})
+        _PO["ch"] = str(json.loads(urllib.request.urlopen(req, timeout=15).read().decode()).get("channel_id") or "")
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"!playoffs: channel unknown ({e})")
+    return _PO["ch"]
+
+
+def _po_wanted(m):
+    if (m.get("author") or {}).get("bot") or m.get("webhook_id"):
+        return False
+    txt = (m.get("content") or "").strip().lower()
+    if re.match(r"^!(playoffs?|odds|race)\b", txt):
+        return True
+    mentioned = any(str(u.get("id")) == str(_PO.get("me")) for u in (m.get("mentions") or []))
+    return mentioned and re.search(r"\bplayoffs?\b|\bodds\b|\brace\b", txt) is not None
+
+
+def _po_post(by):
+    import copy
+    st = copy.deepcopy(_NFL_ST.get("st") or load_state())   # read-only copy: never touches the main loop's state
+    events = fetch("football/nfl/scoreboard").get("events", [])
+    ctx = nfl_ctx(st, events)
+    if not ctx:
+        _log_plain("!playoffs: no league data right now")
+        return False
+    prev = st.get("race_snap") or {}
+    now = datetime.now(UK)
+    html_text = playoff_race_html(ctx, prev, now.strftime("%a %-d %b · %H:%M"))
+    embed = _race_embed(ctx, prev)
+    ok = _post_card(NFL_HOOK, html_text, f"📈 **PLAYOFF ODDS** · up to date at {now:%H:%M} · asked for by {by}",
+                    embed, "playoffs.png")
+    _log_plain(f"!playoffs for {by}: {'posted' if ok else 'failed'}")
+    return ok
+
+
+def _po_tick():
+    ch = _po_channel()
+    if not (ch and BOT_TOKEN):
+        return
+    if not _PO.get("me"):
+        code, me = discord_api("GET", "/users/@me")
+        _PO["me"] = (me or {}).get("id") if code == 200 else None
+    if not _PO["last"]:
+        code, msgs = discord_api("GET", f"/channels/{ch}/messages?limit=1")
+        if code == 200 and msgs:
+            _PO["last"] = msgs[0]["id"]              # only commands from now on count
+        return
+    code, msgs = discord_api("GET", f"/channels/{ch}/messages?after={_PO['last']}&limit=50")
+    if code != 200 or not msgs:
+        return
+    msgs.sort(key=lambda x: int(x["id"]))
+    _PO["last"] = msgs[-1]["id"]
+    asks = [m for m in msgs if _po_wanted(m)]
+    if not asks or time.time() - _PO["posted"] < PO_CMD_COOLDOWN:
+        return
+    a = (asks[-1].get("author") or {})
+    by = a.get("global_name") or a.get("username") or "someone"
+    if _po_post(by):
+        _PO["posted"] = time.time()
+
+
+def _po_loop():
+    while True:
+        try:
+            _po_tick()
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"!playoffs: {e}")
+        time.sleep(PO_CMD_EVERY)
+
+
+_main_po = main
+
+
+def main():
+    if os.environ.get("KEEPALIVE") == "1" and NFL_HOOK and BOT_TOKEN and not SILENT and not DRY_RUN:
+        import threading
+        threading.Thread(target=_po_loop, name="playoffs-cmd", daemon=True).start()
+    return _main_po()
+
 
 if __name__ == "__main__":
     main()
