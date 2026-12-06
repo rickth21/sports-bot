@@ -16368,5 +16368,478 @@ def save_state(st):
 
 
 
+
+# ===================================================================== Rick's own matchups, live in #rick-only (6 Dec 2026)
+# Rick: "in rick-only give me live updates for my 2 matchups [Rickth21 League + Chumps Dynasty League], with everything
+# that happens for each team posted when points are gained, just like during a NFL game in #fantasy … making it clear
+# which one is for which league … an on and off command … all the posts from Donald self delete 6 hours after it
+# posts … keeping me up to date with my matchups and my projected points the entire time, accurately".
+#   * a card for every TD / FG / safety involving a starter of Rick or his opponent, 60 s after the play (spoiler rule),
+#     scored with THAT league's own settings, with the NFL scoreline and the matchup's live score / projection / win %
+#   * one live matchup card per league, edited every ~3 min while NFL games are on (re-posted when it self-deletes)
+#   * "@Donald Pins live on" / "@Donald Pins live off" in #rick-only (the bot only sees messages that mention it)
+#   * every post here deletes itself 6 h after it went out
+
+RF_USER = "1129150464043372544"                       # Rick's Sleeper user id
+RF_CHANNEL = "954922819333017601"                     # #rick-only
+RF_LEAGUES = [
+    {"id": "1393650351793541120", "label": "RICKTH21 LEAGUE", "short": "Rickth21 League", "c": "#3b82f6", "dot": "🔵"},
+    {"id": "1388567475548860416", "label": "CHUMPS DYNASTY", "short": "Chumps Dynasty", "c": "#f97316", "dot": "🟠"},
+]
+RF_DELETE_AFTER = 6 * 3600
+RF_BOARD_EVERY = 180
+_RF = {"proj": {}, "names": {}}
+
+
+def _rf_hook():
+    return os.environ.get("SPORT_ALERT_WEBHOOK_URL", "").strip() or ALERT_HOOK
+
+
+def _rf_state(st):
+    s = st.setdefault("rick_feed", {})
+    s.setdefault("on", True)
+    for k in ("seen", "posts"):
+        s.setdefault(k, [])
+    for k in ("first", "boards", "win"):
+        s.setdefault(k, {})
+    return s
+
+
+def _rf_post(st, html_text, embed, name):
+    """Post a card to #rick-only and remember it for the 6-hour self-delete. Returns the message id or None."""
+    hook = _rf_hook()
+    if not hook:
+        return None
+    _LAST_MSG.clear()
+    _POSTER["name"] = "Donald 🏈"
+    try:
+        ok = _post_card(hook, html_text, "", embed, name)
+    finally:
+        _POSTER.clear()
+    mid = _LAST_MSG.get("id") if ok else None
+    if mid:
+        _rf_state(st)["posts"].append([str(mid), time.time()])
+    return mid
+
+
+def _rf_text(st, msg):
+    hook = _rf_hook()
+    if not hook:
+        return
+    _LAST_MSG.clear()
+    _POSTER["name"] = "Donald 🏈"
+    try:
+        if discord(hook, [], "rickfeed", content=msg[:1900]) and _LAST_MSG.get("id"):
+            _rf_state(st)["posts"].append([str(_LAST_MSG["id"]), time.time()])
+    finally:
+        _POSTER.clear()
+
+
+def _rf_delete_old(st):
+    s = _rf_state(st)
+    hook = _rf_hook()
+    keep = []
+    for mid, ts in s["posts"]:
+        if time.time() - ts < RF_DELETE_AFTER or not hook:
+            keep.append([mid, ts])
+            continue
+        try:
+            req = urllib.request.Request(f"{hook}/messages/{mid}", method="DELETE",
+                                         headers={"User-Agent": "DiscordBot (sports-bot, 1.0)"})
+            urllib.request.urlopen(req, timeout=15).read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (404,):                  # 404 = already gone
+                keep.append([mid, ts])
+                continue
+        except Exception:  # noqa: BLE001
+            keep.append([mid, ts])
+            continue
+        for lid, b in list(s["boards"].items()):     # a board that deleted itself gets posted fresh next time
+            if b.get("msg") == mid:
+                s["boards"].pop(lid, None)
+    s["posts"] = keep[-400:]
+
+
+def _rf_commands(st):
+    """'@Donald Pins live on' / 'live off' (Rick only)."""
+    if not BOT_TOKEN:
+        return
+    s = _rf_state(st)
+    last = s.get("cmd_last")
+    if not last:                                      # first look: only commands from now on count
+        code, msgs = discord_api("GET", f"/channels/{RF_CHANNEL}/messages?limit=1")
+        if code == 200 and msgs:
+            s["cmd_last"] = msgs[0]["id"]
+        return
+    code, msgs = discord_api("GET", f"/channels/{RF_CHANNEL}/messages?after={last}&limit=20")
+    if code != 200 or not msgs:
+        return
+    for m in sorted(msgs, key=lambda x: int(x["id"])):
+        s["cmd_last"] = m["id"]
+        if (m.get("author") or {}).get("bot"):
+            continue
+        txt = (m.get("content") or "").lower()
+        if not any(w in txt for w in ("live", "feed", "update", "matchup")):
+            continue
+        if re.search(r"\boff\b|\bstop\b|\bpause\b", txt):
+            s["on"] = False
+            _rf_text(st, "⏸️ **Live matchup updates OFF.** Say `@Donald Pins live on` to switch them back on.")
+        elif re.search(r"\bon\b|\bstart\b|\bresume\b", txt):
+            s["on"] = True
+            s["boards"] = {}
+            s["primed"] = False                       # plays missed while off are skipped, not posted in a flood
+            _rf_text(st, "▶️ **Live matchup updates ON** for Rickth21 League 🔵 and Chumps Dynasty 🟠.")
+
+
+def _rf_proj(lid, sc, week):
+    k = (lid, week)
+    hit = _RF["proj"].get(k)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    out = {}
+    try:
+        season = fetch_url(f"{SLEEPER}/state/nfl").get("season")
+        rows = fetch_url(f"https://api.sleeper.app/projections/nfl/{season}/{week}?season_type=regular") or []
+        sc2 = dict(sc)
+        sc2.setdefault("fgm_50p", sc2.get("fgm_50_59", 0))
+        for r in rows:
+            s_ = r.get("stats") or {}
+            out[str(r.get("player_id"))] = sum(float(v or 0) * float(sc2[k_]) for k_, v in s_.items()
+                                               if k_ in sc2 and isinstance(v, (int, float)))
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"rick feed projections: {e}")
+    _RF["proj"][k] = (time.time(), out)
+    return out
+
+
+def _rf_league(L, week, events):
+    """This week's matchup in one league: both sides with live points, projected finals and win chance."""
+    lid = L["id"]
+    lg = fetch_url(f"{SLEEPER}/league/{lid}")
+    sc = lg.get("scoring_settings") or {}
+    rosters = fetch_url(f"{SLEEPER}/league/{lid}/rosters") or []
+    users = {u["user_id"]: u for u in (fetch_url(f"{SLEEPER}/league/{lid}/users") or [])}
+    me = next(r for r in rosters if r.get("owner_id") == RF_USER or RF_USER in (r.get("co_owners") or []))
+    ms = fetch_url(f"{SLEEPER}/league/{lid}/matchups/{week}") or []
+    mm = next(m for m in ms if m["roster_id"] == me["roster_id"])
+    om = next(m for m in ms if m.get("matchup_id") == mm.get("matchup_id") and m["roster_id"] != mm["roster_id"])
+    orr = next(r for r in rosters if r["roster_id"] == om["roster_id"])
+    players = sleeper_players("nfl")
+    proj = _rf_proj(lid, sc, week)
+    gofteam = {}
+    for e in events:
+        for t in teams_of(e):
+            gofteam[sl_team(t["team"]["abbreviation"])] = e
+    a_, b_, team_ = globals().get("_WB_SD", {}).get("nfl", (2.0, 0.35, 0.10))
+
+    def side(m, roster, mine):
+        u = users.get(roster.get("owner_id")) or {}
+        pts = {str(k): float(v or 0) for k, v in (m.get("players_points") or {}).items()}
+        items, left, rows = [], 0, []
+        for pid in [p for p in (m.get("starters") or []) if p and p != "0"]:
+            p = players.get(pid) or {}
+            tm = p.get("team") or (pid if pid.isalpha() else "")
+            e = gofteam.get(tm)
+            rem = (1 - game_elapsed(e)) if e is not None else 0.0
+            pj = float(proj.get(pid) or 0)
+            if rem > 0.001:
+                items.append((pj, rem))
+                left += 1
+            nm = p.get("full_name") or (f"{tm} D/ST" if pid.isalpha() else pid)
+            rows.append({"pid": pid, "name": nm, "pos": p.get("position") or ("DEF" if pid.isalpha() else ""),
+                         "team": tm, "pts": pts.get(pid, 0.0), "proj": pj, "rem": rem})
+        now = float(m.get("points") or sum(pts.get(r["pid"], 0) for r in rows))
+        mu = sum(pj * f for pj, f in items)
+        var = sum(((a_ + b_ * pj) ** 2) * f for pj, f in items) + (team_ * mu) ** 2
+        name = (u.get("metadata") or {}).get("team_name") or u.get("display_name") or "?"
+        return {"who": "You" if mine else (u.get("display_name") or "Opponent"), "team": name, "now": now,
+                "proj": now + mu, "var": var, "left": left, "rows": rows}
+
+    me_s, op_s = side(mm, me, True), side(om, orr, False)
+    win = _wb_win(me_s, op_s)
+    return {"L": L, "sc": sc, "me": me_s, "op": op_s, "win": win, "week": week}
+
+
+RF_CSS = """
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}.rf-top{display:flex;align-items:center}
+.rf-badge{display:inline-flex;align-items:center;gap:8px;font-weight:900;font-size:15px;letter-spacing:1.6px;color:#fff;
+ padding:6px 14px;border-radius:999px;background:var(--lc);box-shadow:0 0 18px color-mix(in srgb,var(--lc) 55%,transparent)}
+.rf-wk{font-size:12px;letter-spacing:1.6px;color:#9aa3b5;font-weight:800;margin-left:10px}
+.rf-pill{font-size:12px;font-weight:900;letter-spacing:1.4px;border:2px solid rgba(255,255,255,.25);border-radius:8px;padding:4px 10px;color:#fff}
+.rf-mu{display:grid;grid-template-columns:1fr 210px 1fr;gap:12px;align-items:center;background:rgba(9,12,22,.62);
+ border-radius:14px;padding:12px 16px;margin-top:12px;border-left:5px solid var(--lc)}
+.rf-s b{display:block;font-size:19px;font-weight:900}.rf-s small{font-size:12px;color:#9aa3b5;font-weight:700}
+.rf-s .n{font-size:34px;font-weight:900;line-height:1.05}.rf-s .n.lo{color:#9aa3b5}
+.rf-s .pj{font-size:14px;color:#cfd5e1;font-weight:800}.rf-s .pj em{font-style:normal;color:#ffd166}
+.rf-s.r{text-align:right}
+.rf-w{text-align:center}.rf-w .big{font-size:30px;font-weight:900}.rf-w small{display:block;font-size:11px;letter-spacing:1.4px;color:#9aa3b5;font-weight:800}
+.rf-w .mv{font-size:13px;font-weight:900}.rf-w .up{color:#7ee2a8}.rf-w .dn{color:#ff9a9e}
+.rf-bar{height:8px;border-radius:99px;background:#3b4152;overflow:hidden;margin-top:6px}.rf-bar i{display:block;height:8px;background:linear-gradient(90deg,#1faa59,#7ee2a8)}
+.rf-rows{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.rf-p{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;background:rgba(255,255,255,.06);border-radius:10px;padding:8px 12px}
+.rf-p.you{box-shadow:inset 5px 0 0 #1faa59}.rf-p.opp{box-shadow:inset 5px 0 0 #ef4444}
+.rf-p .tag{font-size:11px;font-weight:900;letter-spacing:1px;padding:2px 7px;border-radius:5px;background:#1faa59;color:#fff}
+.rf-p.opp .tag{background:#ef4444}
+.rf-p b{font-size:16px;font-weight:900}.rf-p small{display:block;font-size:12px;color:#aab3c5;font-weight:700}
+.rf-p .d{text-align:right;font-size:22px;font-weight:900;color:#7ee2a8}.rf-p.opp .d{color:#ff9a9e}
+.rf-p .d small{color:#cfd5e1;font-size:12px}
+.rf-l{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}
+.rf-col{background:rgba(255,255,255,.04);border-radius:12px;padding:6px 10px}
+.rf-r{display:grid;grid-template-columns:44px 1fr 62px 62px;gap:8px;align-items:center;font-size:14px;padding:4px 2px;border-bottom:1px solid rgba(255,255,255,.06)}
+.rf-r:last-child{border-bottom:none}.rf-r .ps{font-size:11px;font-weight:900;color:#9aa3b5}
+.rf-r .rfn{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-transform:none}.rf-r .v{text-align:right;font-weight:900}
+.rf-r .pr{text-align:right;color:#9aa3b5;font-weight:700;font-size:12px}.rf-r.on .rfn::after{content:" ●";color:#ff5a5a;font-size:10px}
+.rf-r.done{opacity:.55}
+"""
+
+
+def _rf_mu_html(info, prev_win=None):
+    import html as H
+    me, op, win = info["me"], info["op"], info["win"]
+    mv = ""
+    if prev_win is not None and abs(win - prev_win) >= 1:
+        mv = f"<div class='mv {'up' if win > prev_win else 'dn'}'>{'▲' if win > prev_win else '▼'}{abs(win - prev_win):.0f} pts</div>"
+    return (f"<div class='rf-mu'><div class='rf-s'><b>{H.escape(me['team'])}</b><small>YOU · {me['left']} still to play</small>"
+            f"<div class='n {'' if me['now'] >= op['now'] else 'lo'}'>{me['now']:.1f}</div>"
+            f"<div class='pj'>projected <em>{me['proj']:.1f}</em></div></div>"
+            f"<div class='rf-w'><small>YOUR WIN CHANCE</small><div class='big'>{win:.0f}%</div>{mv}"
+            f"<div class='rf-bar'><i style='width:{win:.1f}%'></i></div></div>"
+            f"<div class='rf-s r'><b>{H.escape(op['team'])}</b><small>{H.escape(op['who'])} · {op['left']} still to play</small>"
+            f"<div class='n {'' if op['now'] > me['now'] else 'lo'}'>{op['now']:.1f}</div>"
+            f"<div class='pj'>projected <em>{op['proj']:.1f}</em></div></div></div>")
+
+
+def _rf_head(info, pill):
+    L = info["L"]
+    return (f"<div class='top'><div class='rf-top'><span class='rf-badge'>{L['dot']} {L['label']}</span>"
+            f"<span class='rf-wk'>YOUR MATCHUP · WEEK {info['week']}</span></div><div class='rf-pill'>{pill}</div></div>")
+
+
+def rf_board_html(info, prev_win=None):
+    import html as H
+
+    def col(s):
+        out = []
+        for r in sorted(s["rows"], key=lambda r: -r["pts"]):
+            cls = "on" if 0 < r["rem"] < 1 else ("done" if r["rem"] <= 0.001 else "")
+            out.append(f"<div class='rf-r {cls}'><span class='ps'>{H.escape(r['pos'])}</span><span class='rfn'>{H.escape(r['name'])}</span>"
+                       f"<span class='v'>{r['pts']:.1f}</span><span class='pr'>proj {r['proj']:.1f}</span></div>")
+        return "<div class='rf-col'>" + "".join(out) + "</div>"
+    stamp = datetime.now(UK).strftime("%H:%M")
+    body = (_rf_head(info, f"● LIVE · {stamp}") + _rf_mu_html(info, prev_win)
+            + f"<div class='rf-l'>{col(info['me'])}{col(info['op'])}</div>")
+    return _card(f"--a:{info['L']['c']};--h:{info['L']['c']};--lc:{info['L']['c']}", body, None,
+                 V4_CSS + RF_CSS + "body,.card{width:1000px!important}", width=1000)
+
+
+def _rf_play_points(sc, kind, role, yds, pos):
+    g = lambda k: float(sc.get(k) or 0)  # noqa: E731
+    if kind == "FG":
+        if yds >= 60:
+            return g("fgm_60p") or g("fgm_50p") or g("fgm_50_59") or g("fgm")
+        for lo, hi in ((0, 19), (20, 29), (30, 39), (40, 49), (50, 59)):
+            if lo <= yds <= hi:
+                return g(f"fgm_{lo}_{hi}") or (g("fgm_50p") if lo == 50 else 0) or g("fgm")
+        return g("fgm")
+    if role == "qb":
+        return g("pass_td") + yds * g("pass_yd")
+    if role == "rec":
+        return g("rec_td") + g("rec") + yds * g("rec_yd") + (g("bonus_rec_te") if pos == "TE" else 0)
+    if role == "rush":
+        return g("rush_td") + yds * g("rush_yd")
+    if role == "def":
+        return g("def_td") or g("def_st_td")
+    if role == "idp":
+        return g("idp_def_td") or g("def_td")
+    if role == "xp":
+        return g("xpm")
+    return 0.0
+
+
+def _rf_involved(info, play, td):
+    """Starters (either side) this scoring play touched, with this play's points in this league."""
+    sc = info["sc"]
+    out = []
+    team = sl_team(((play.get("team") or {}).get("abbreviation") or ""))
+    kind = "FG" if ((play.get("type") or {}).get("abbreviation") == "FG" or "field goal" in (play.get("text") or "").lower()) else "TD"
+    names = []
+    if kind == "FG":
+        m = re.match(r"^(.+?)\s+(\d+)\s+Yd", play.get("text") or "")
+        if m:
+            names.append((m.group(1), "fg", int(m.group(2))))
+    else:
+        yds = td.get("yds") or 0
+        k = td.get("kind")
+        if td.get("scorer"):
+            names.append((td["scorer"], {"pass": "rec", "rush": "rush"}.get(k, "idp"), yds))
+        if td.get("qb"):
+            names.append((td["qb"], "qb", yds))
+        pat = td.get("pat") or {}
+        if pat.get("who") and "Extra point" in (pat.get("label") or "") and "Good" in (pat.get("mark") or ""):
+            names.append((pat["who"], "xp", 0))
+    for s_key in ("me", "op"):
+        s = info[s_key]
+        for r in s["rows"]:
+            hit = None
+            if r["pos"] == "DEF":
+                if kind == "TD" and r["team"] == team and td.get("kind") in ("int", "fumble", "punt", "kick", "blocked"):
+                    hit = ("def", _rf_play_points(sc, "TD", "def", 0, "DEF"), "defensive TD")
+            else:
+                for nm, role, yds in names:
+                    if r["team"] == team and same_player_name(nm, r["name"]):
+                        hit = (role, _rf_play_points(sc, "FG" if role == "fg" else "TD", role, yds, r["pos"]),
+                               {"qb": "TD pass", "rec": "TD catch", "rush": "TD run", "idp": "return TD",
+                                "xp": "extra point", "fg": f"{yds}-yd field goal"}[role])
+                        break
+            if hit:
+                out.append({"side": s_key, "row": r, "pts": hit[1], "what": hit[2]})
+    return out
+
+
+def rf_play_html(info, event, play, td, inv, prev_win):
+    import html as H
+    away, home = teams_of(event)
+    a_s, h_s = int(num(play.get("awayScore"))), int(num(play.get("homeScore")))
+    q = (play.get("period") or {}).get("number", 0)
+    clk = (play.get("clock") or {}).get("displayValue", "")
+    abbr = (play.get("team") or {}).get("abbreviation", "")
+    fg = (play.get("type") or {}).get("abbreviation") == "FG"
+    plus = 3 if fg else None
+    big = None
+    try:
+        big = (f"{td.get('yds')}-YARD FG" if fg else _td_yards_label(td))
+    except Exception:  # noqa: BLE001
+        pass
+    rows = []
+    for x in inv:
+        r = x["row"]
+        rows.append(f"<div class='rf-p {'you' if x['side'] == 'me' else 'opp'}'><span class='tag'>{'YOU' if x['side'] == 'me' else H.escape(info['op']['who'][:12].upper())}</span>"
+                    f"<div><b>{H.escape(r['name'])}</b><small>{H.escape(r['pos'])} · {H.escape(x['what'])} · now {r['pts']:.1f}</small></div>"
+                    f"<div class='d'>+{x['pts']:.1f}<small>this play</small></div></div>")
+    body = (_rf_head(info, "FIELD GOAL" if fg else "TOUCHDOWN")
+            + score_hero(event, a_s, h_s, f"{'OT' if q > 4 else 'Q' + str(q)} · {clk}", "", hot=abbr, plus=plus, big=big)
+            + f"<div class='rf-rows'>{''.join(rows)}</div>" + _rf_mu_html(info, prev_win))
+    return _card(f"--a:{info['L']['c']};--h:{info['L']['c']};--lc:{info['L']['c']}", body, None,
+                 V4_CSS + TD5_CSS + SB_CSS + RF_CSS + "body,.card{width:1000px!important}", width=1000)
+
+
+def rick_feed_tick(st):
+    s = _rf_state(st)
+    try:
+        _rf_delete_old(st)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"rick feed delete: {e}")
+    try:
+        _rf_commands(st)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"rick feed commands: {e}")
+    if not s.get("on") or not _rf_hook():
+        return
+    events = fetch("football/nfl/scoreboard").get("events", [])
+    live = [e for e in events if e["status"]["type"]["state"] == "in"]
+    recent = [e for e in events if e["status"]["type"]["state"] == "post"
+              and now_utc() - parse_time(e["date"]) < timedelta(hours=5)]
+    if not live and not recent:
+        return
+    week = int((fetch_url(f"{SLEEPER}/state/nfl") or {}).get("week") or 0)
+    infos = []
+    for L in RF_LEAGUES:
+        try:
+            infos.append(_rf_league(L, week, events))
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"rick feed {L['short']}: {e}")
+    teams_needed = {r["team"] for i in infos for k in ("me", "op") for r in i[k]["rows"]}
+    first_run = not s.get("primed")
+    for e in live + recent:
+        if not ({sl_team(t["team"]["abbreviation"]) for t in teams_of(e)} & teams_needed):
+            continue
+        try:
+            summ = fetch(f"football/nfl/summary?event={e['id']}")
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"rick feed summary: {ex}")
+            continue
+        for p in summ.get("scoringPlays") or []:
+            key = f"{e['id']}:{p.get('id')}"
+            if key in s["seen"]:
+                continue
+            if first_run:
+                s["seen"].append(key)
+                continue
+            s["first"].setdefault(key, time.time())
+            delay = spoiler_delay() if "spoiler_delay" in globals() else 60
+            if time.time() - s["first"][key] < delay:
+                _NEXT_WAKE["t"] = min(_NEXT_WAKE["t"] or 9e18, s["first"][key] + 61)
+                continue
+            td = td_parse(p) if (p.get("type") or {}).get("abbreviation") != "FG" else {}
+            if (p.get("type") or {}).get("abbreviation") == "FG":
+                m = re.search(r"(\d+)\s+Yd", p.get("text") or "")
+                td = {"yds": int(m.group(1)) if m else 0}
+            for info in infos:
+                inv = _rf_involved(info, p, td)
+                if not inv:
+                    continue
+                lid = info["L"]["id"]
+                prev = s["win"].get(lid)
+                mine = sum(x["pts"] for x in inv if x["side"] == "me")
+                theirs = sum(x["pts"] for x in inv if x["side"] == "op")
+                who = " & ".join(x["row"]["name"] for x in inv)
+                title = (f"{info['L']['dot']} {info['L']['short']}: {who} " +
+                         (f"+{mine:.1f} for you" if mine and not theirs else
+                          f"+{theirs:.1f} for {info['op']['who']}" if theirs and not mine else
+                          f"+{mine:.1f} you · +{theirs:.1f} {info['op']['who']}"))
+                embed = {"img_title": title,
+                         "img_desc": f"{p.get('text') or ''} · win chance {info['win']:.0f}%"
+                                     + (f" ({'▲' if info['win'] >= prev else '▼'}{abs(info['win'] - prev):.0f})" if prev is not None else "")}
+                if _rf_post(st, rf_play_html(info, e, p, td, inv, prev), embed, "matchup.png"):
+                    s["win"][lid] = info["win"]
+                    _log_plain(f"rick feed: posted {info['L']['short']} play {p.get('id')}")
+            s["seen"].append(key)
+            s["first"].pop(key, None)
+    s["seen"] = s["seen"][-600:]
+    s["primed"] = True
+    # the live matchup cards: one per league, edited every few minutes while games are on
+    for info in infos:
+        lid = info["L"]["id"]
+        b = s["boards"].get(lid) or {}
+        if b.get("msg") and time.time() - b.get("t", 0) < RF_BOARD_EVERY:
+            continue
+        html_text = rf_board_html(info, b.get("win0"))
+        embed = {"img_title": f"{info['L']['dot']} {info['L']['short']}: you {info['me']['now']:.1f} – "
+                              f"{info['op']['now']:.1f} {info['op']['who']}",
+                 "img_desc": f"Projected {info['me']['proj']:.1f} – {info['op']['proj']:.1f} · your win chance "
+                             f"{info['win']:.0f}% · updates every few minutes"}
+        if b.get("msg"):
+            png = render_card(_inject_headline(html_text, embed))
+            res = discord_edit(_rf_hook(), b["msg"], png, "board.png") if png else False
+            if res:
+                b["t"] = time.time()
+                s["boards"][lid] = b
+                continue
+            if res is False:                          # edit failed for now: try again next round, never a 2nd card
+                continue
+        mid = _rf_post(st, html_text, embed, "board.png")
+        if mid:
+            s["boards"][lid] = {"msg": str(mid), "t": time.time(), "win0": info["win"]}
+
+
+def H_esc(t):
+    import html as H
+    return H.escape(t)
+
+
+_run_nfl_rf = run_nfl
+
+
+def run_nfl(st, date=None, force=False):
+    active = _run_nfl_rf(st, date, force)
+    if date is None and not SILENT and not DRY_RUN:
+        try:
+            rick_feed_tick(st)
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"rick feed: {e}")
+    return active
+
+
+
 if __name__ == "__main__":
     main()
