@@ -15052,7 +15052,7 @@ from urllib.parse import urlparse as _urlparse_net
 NET_UA = "R21SportsBot/1.0 (+https://github.com/rickth21/sports-bot; fantasy league Discord bot)"
 # host -> (seconds per request on average, burst, hourly cap)
 HOST_RULES = {
-    "site.api.espn.com": (30, 4, 120), "site.web.api.espn.com": (20, 4, 150), "sports.core.api.espn.com": (40, 3, 60),
+    "site.api.espn.com": (30, 4, 120), "site.web.api.espn.com": (12, 6, 300), "sports.core.api.espn.com": (40, 3, 60),
     "cdn.espn.com": (30, 3, 90), "api.thescore.com": (12, 6, 240), "api.sleeper.app": (2, 20, 1200),
     "api.sleeper.com": (2, 20, 1200), "prod-public-api.livescore.com": (30, 3, 90), "api.fantasycalc.com": (60, 2, 20),
 }
@@ -16142,6 +16142,14 @@ def _native_kind(eid):
 def summary_chain(lg, eid, url):
     canon = _ALT["by_native"].get(f"{_native_kind(eid)}:{eid}", str(eid))
     g = _ALT["games"].get(canon) or {"ids": {_native_kind(eid): str(eid)}, "first": _native_kind(eid)}
+    if "thescore" not in g.get("ids", {}) and canon in _ALT["games"]:
+        try:                                           # find this game on theScore too, so it can step in
+            day = parse_time(_ALT["ev"][canon]["date"]).astimezone(ET).strftime("%Y%m%d") if canon in _ALT["ev"] else ""
+            for ev in sb_thescore(lg, {"dates": day} if day else {}).get("events", []):
+                _register(lg, "thescore", ev)
+            g = _ALT["games"].get(canon) or g
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"theScore lookup for {canon}: {str(ex)[:80]}")
     ids = dict(g["ids"])
     order = [s for s in ALT_ORDER[lg] if s in ids or s in ("sleeper", "livescore")]
     pref = _ALT["src"].get(lg) if _ALT["src"].get(lg) in ids else g.get("first")
