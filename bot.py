@@ -15154,7 +15154,8 @@ def _net_get(url, ttl, fp=None, stale_ok=True, tries=2):
         wait = (1 - h["tokens"]) * h["rate"]
         if ent and stale_ok:
             return ent["data"]
-        if wait > 25:
+        # never stall the loop: only the main game feeds may wait briefly for their next turn
+        if wait > 10 or host not in ("site.api.espn.com", "site.web.api.espn.com", "cdn.espn.com", "api.thescore.com"):
             raise SourceDown(f"{host}: over budget, next request in {int(wait)} s")
         time.sleep(wait)
         h["tokens"] = 1.0
@@ -16240,8 +16241,8 @@ _core_merge_espn = _core_merge
 def _core_merge(d, ev):
     """ESPN's extra play feed: only for ESPN games, and never while ESPN is benched."""
     if d.get("_source") or _native_kind(ev) != "espn" or _espn_benched() or \
-            _net_host("sports.core.api.espn.com")["cool_until"] > time.time():
-        return d
+            _net_host("sports.core.api.espn.com")["cool_until"] > time.time() or _nfl_live_games() > 2:
+        return d                                       # busy Sundays: the summary alone is plenty
     return _core_merge_espn(d, ev)
 
 
