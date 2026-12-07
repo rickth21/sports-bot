@@ -3554,6 +3554,8 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     wins_ = {t: rec[t]["w"] + 0.5 * rec[t]["t"] for t in rec}
 
     def bye_magic(r):
+        if (status.get(r) or {}).get("exact"):           # worked out on the real remaining fixtures
+            return status[r].get("bye_magic")
         if not n_bye or not rem_ or r not in wins_:
             return None
         oth = [t for t in wins_ if t != r]
@@ -3621,12 +3623,23 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
               else "<span class='mv z'>–</span>")
         kk = (status.get(r) or {}).get("status")
         rc = " clin" if kk in ("in", "bye") else (" elim" if kk == "out" else "")
+        # 7 Dec 2026 (iKinGKicKz: "says 100% no?" next to "1 WIN TO CLINCH"): 100% / 0% only once it's settled
+        # (clinched or out); a near-certain spot that isn't locked yet shows >99%, a long shot that's still alive <1%
+        def _pc(v, settled_hi, settled_lo):
+            if v >= 99.5 and not settled_hi:
+                return ">99%"
+            if v < 0.5 and not settled_lo:
+                return "<1%"
+            return f"{v:.0f}%"
+        k_now = (status_now.get(r) or {}).get("status")     # settled on finished games, not just "if it holds"
+        po_t = _pc(po, k_now in ("in", "bye"), k_now == "out")
+        ti_t = _pc(ti, False, k_now == "out")
         rows.append(f"<div class='rr2{' cut' if i == n_po else ''}{' byl' if i == n_bye and sport == 'nfl' else ''}{' dpl' if n_dp and i == len(order) - n_dp else ''}{rc}'><span class='k'>{i}</span>"
                     f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}</span>{chip(r, po, i)}"
                     f"<span>{x['w']}-{x['l']}{'-' + str(x['t']) if x['t'] else ''}</span><span>{x['pf']:.0f}</span><span class='pa'>{x.get('pa', 0):.0f}</span>"
-                    f"<span class='o'><span>{po:.0f}%</span><div class='rb'><div style='width:{max(po, 1.5):.1f}%;"
+                    f"<span class='o'><span>{po_t}</span><div class='rb'><div style='width:{max(po, 1.5):.1f}%;"
                     f"background:linear-gradient(90deg,#d97757,#f2a77f)'></div></div>{mv}</span>"
-                    f"<span class='o2'><span>{ti:.0f}%</span><div class='rb'><div style='width:{min(100, max(ti * 2.5, 1.5)):.1f}%;"
+                    f"<span class='o2'><span>{ti_t}</span><div class='rb'><div style='width:{min(100, max(ti * 2.5, 1.5)):.1f}%;"
                     f"background:linear-gradient(90deg,#e8b13c,#ffe08a)'></div></div></span></div>")
     left = max(0, po_start - week)
     # 7 Dec 2026 (Rick: "mention this is live during the gameweek based on current projections")
@@ -19521,6 +19534,110 @@ _render_anim_pre_r21 = render_anim
 
 def render_anim(html_text, width=None):
     return _render_anim_pre_r21(_r21_html_marks(html_text), width)
+
+
+# ===================================================================== clinch maths on the real fixtures (7 Dec 2026)
+# Rick: "matchups should be accounted for like future fixture schedule as some will be impossible for them to all go
+# through aka making someone confirmed through with certain outcomes". Two rivals who play each other can't both win,
+# so near the end of the season every possible result of the remaining real matchups is played out (up to 16 games =
+# 65,536 endings). CLINCHED / BYE / ELIMINATED and "N WINS TO CLINCH" / "N WINS FOR BYE" come from that. Still
+# certain: level on wins always counts against the team (and for it when checking "out"). Earlier in the season, or
+# if the fixtures aren't published, the old count-based check is used.
+_PO_PAIRS = {}
+
+
+def _po_pairs(settings, first, last):
+    lid = str(settings.get("league_id") or "")
+    if not lid:
+        return None
+    weeks = []
+    for wk in range(first, last + 1):
+        key = (lid, wk)
+        c = _PO_PAIRS.get(key)
+        if not c or time.time() - c[0] > 3600:
+            ms = fetch_url(f"{SLEEPER}/league/{lid}/matchups/{wk}", tries=2) or []
+            by = {}
+            for m in ms:
+                if m.get("matchup_id"):
+                    by.setdefault(m["matchup_id"], []).append(m["roster_id"])
+            c = (time.time(), [tuple(p) for p in by.values() if len(p) == 2])
+            _PO_PAIRS[key] = c
+        if not c[1]:
+            return None
+        weeks.append(c[1])
+    return weeks
+
+
+def _status_exact(settings, rec, week, max_games=16):
+    import bisect
+    s = settings.get("settings") or {}
+    po, n = int(s.get("playoff_week_start") or 15), int(s.get("playoff_teams") or 6)
+    byes = _byes(n)
+    rem = max(po - 1 - week, 0)
+    if rem == 0 or not rec:
+        return None
+    weeks = _po_pairs(settings, week + 1, po - 1)
+    if not weeks:
+        return None
+    games = [g for w in weeks for g in w]
+    if len(games) > max_games or any(a not in rec or b not in rec for a, b in games):
+        return None
+    rids = list(rec)
+    base = {r: rec[r]["w"] + 0.5 * rec[r]["t"] for r in rids}
+    own = {r: sum(1 for g in games if r in g) for r in rids}
+    maxge = {r: [-1] * (own[r] + 1) for r in rids}       # most rivals level or ahead, by how many of its own games r wins
+    mingt = {r: [99] * (own[r] + 1) for r in rids}       # fewest rivals strictly ahead
+    tot = len(rids)
+    for mask in range(1 << len(games)):
+        w = dict(base)
+        ow = dict.fromkeys(rids, 0)
+        for i, (a, b) in enumerate(games):
+            x = a if (mask >> i) & 1 else b
+            w[x] += 1
+            ow[x] += 1
+        vals = sorted(w.values())
+        for r in rids:
+            wr, j = w[r], ow[r]
+            ge = tot - bisect.bisect_left(vals, wr) - 1
+            gt = tot - bisect.bisect_right(vals, wr)
+            if ge > maxge[r][j]:
+                maxge[r][j] = ge
+            if gt < mingt[r][j]:
+                mingt[r][j] = gt
+    out = {}
+    for r in rids:
+        def worst(k):                      # worst case if r wins at least k of its remaining games
+            return max(maxge[r][k:])
+        if byes and worst(0) <= byes - 1:
+            st_ = "bye"
+        elif worst(0) <= n - 1:
+            st_ = "in"
+        elif min(mingt[r]) >= n:
+            st_ = "out"
+        else:
+            st_ = "alive"
+        magic = next((k for k in range(1, own[r] + 1) if worst(k) <= n - 1), None) if st_ == "alive" else None
+        bm = (next((k for k in range(1, own[r] + 1) if worst(k) <= byes - 1), None)
+              if byes and st_ in ("in", "alive") else None)
+        out[r] = {"status": st_, "magic": magic, "bye_magic": bm, "exact": True}
+    return out
+
+
+_playoff_status_count = playoff_status
+
+
+def playoff_status(settings, rec, week):
+    out = _playoff_status_count(settings, rec, week)
+    try:
+        ex = _status_exact(settings, rec, week)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"exact clinch check skipped: {e}")
+        ex = None
+    if ex:
+        for r, v in ex.items():
+            out.setdefault(r, {}).update(v)
+    return out
+
 
 
 if __name__ == "__main__":
