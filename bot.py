@@ -17823,6 +17823,8 @@ def _nfl_expected(live, week, gofteam, players):
 
 SLASH_CMDS.append({"name": "playoffsnba", "type": 1,
                    "description": "Live playoff odds for the Rickth21 NBA league, up to date right now"})
+SLASH_CMDS.append({"name": "nbaplayoffs", "type": 1,             # same command, the other way round (Rick typed it)
+                   "description": "Live playoff odds for the Rickth21 NBA league, up to date right now"})
 _PO_NBA = {"posted": 0.0}
 
 
@@ -17864,7 +17866,7 @@ _slash_handle_nfl = _slash_handle
 
 def _slash_handle(ix):
     name = ((ix.get("data") or {}).get("name") or "")
-    if name != "playoffsnba":
+    if name not in ("playoffsnba", "nbaplayoffs"):
         return _slash_handle_nfl(ix)
     u = (ix.get("member") or {}).get("user") or ix.get("user") or {}
     by = u.get("global_name") or u.get("username") or "someone"
@@ -17886,6 +17888,116 @@ def _slash_handle(ix):
         _log_plain(f"/playoffsnba for {by}: {e} · {traceback.format_exc()[-400:]}")
     _PO_NBA["posted"] = 0.0
     _ix_edit(ix, "Couldn't build the NBA playoff odds just now, try again in a minute.")
+
+
+
+# ===================================================================== Chumps playoff race in #rick-only (7 Dec 2026)
+# Rick: "can you also do this for my chumps league but post it in #rick-only … post it after the last game in each
+# day (they usually end like 4am UK time or 5am) … when the final game comes through … self delete in #rick-only after
+# 24 hours". The same live playoff race card, built for the Chumps Dynasty league. It's built in a short separate
+# process with the NFL league id swapped to Chumps, so none of the Rickth21 League caches/posts can ever mix with it.
+# A "game day" is every NFL game whose UK kick-off minus 12 h falls on the same date (so the 1-2 am UK games count
+# with the day before); once all of that day's games are final, the card goes out once.
+
+RF_RACE = {"id": "1388567475548860416", "name": "Chumps Dynasty"}
+RF_RACE_KEEP = 24 * 3600
+_RF_RACE = {"busy": False, "done": []}
+
+
+def _rf_race_build(lid, name, out):
+    """Runs in its own process: build + render the race card for another league, write PNG + embed JSON."""
+    CONFIG["nfl"]["sleeper_league_id"] = lid
+    CONFIG["nfl"]["league_name"] = name
+    events = fetch("football/nfl/scoreboard").get("events", [])
+    ctx = nfl_ctx({}, events)
+    if not ctx:
+        raise SystemExit("no league data")
+    prev = {str(r): v["po"] for r, v in ctx["base"].items()}           # change since the week started
+    now = datetime.now(UK)
+    embed = _race_embed(ctx, prev)
+    png = render_card(_inject_headline(playoff_race_html(ctx, prev, now.strftime("%a %-d %b · %H:%M")), embed))
+    open(out, "wb").write(png)
+    open(out + ".json", "w").write(json.dumps(embed))
+
+
+def _rf_race_post(day_key, why):
+    import subprocess
+    import tempfile
+    out = os.path.join(tempfile.gettempdir(), f"rf_race_{os.getpid()}.png")
+    try:
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import bot; bot._rf_race_build(sys.argv[2], sys.argv[3], sys.argv[4])")
+        r = subprocess.run([sys.executable, "-c", code, str(ROOT), RF_RACE["id"], RF_RACE["name"], out],
+                           cwd=str(ROOT), capture_output=True, text=True, timeout=600,
+                           env={**os.environ, "KEEPALIVE": "0"})
+        if r.returncode != 0 or not os.path.exists(out):
+            _log_plain(f"chumps race: build failed · {(r.stderr or r.stdout)[-300:]}")
+            return False
+        png = open(out, "rb").read()
+        hook = _rf_hook()
+        _LAST_MSG.clear()
+        _POSTER["name"] = "Donald 🏈"
+        try:
+            ok = discord(hook, [], "chumps_race.png", content=f"🟠 **CHUMPS DYNASTY · PLAYOFF RACE** · {why}",
+                         files={"chumps_race.png": png})
+        finally:
+            _POSTER.clear()
+        mid = _LAST_MSG.get("id") if ok else None
+        if mid:
+            _RF_RACE["done"].append((day_key, str(mid)))
+        _log_plain(f"chumps race ({day_key}): {'posted' if mid else 'post failed'}")
+        return bool(mid)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"chumps race: {e}")
+        return False
+    finally:
+        for f_ in (out, out + ".json"):
+            try:
+                os.remove(f_)
+            except OSError:
+                pass
+        _RF_RACE["busy"] = False
+
+
+def _rf_race_tick(st):
+    s = _rf_state(st)
+    days = s.setdefault("race_days", [])
+    for day_key, mid in _RF_RACE["done"][:]:          # results from the builder thread -> saved state
+        _RF_RACE["done"].remove((day_key, mid))
+        if day_key not in days:
+            days.append(day_key)
+        # the 6-hour sweep deletes a post RF_DELETE_AFTER after its time stamp, so stamp it 18 h ahead = gone at 24 h
+        s["posts"].append([mid, time.time() + RF_RACE_KEEP - RF_DELETE_AFTER])
+    s["race_days"] = days[-30:]
+    if _RF_RACE["busy"] or not _rf_hook():
+        return
+    events = fetch("football/nfl/scoreboard").get("events", [])
+    groups = {}
+    for e in events:
+        k_ = (parse_time(e["date"]).astimezone(UK) - timedelta(hours=12)).strftime("%Y-%m-%d")
+        groups.setdefault(k_, []).append(e)
+    for k_, evs in sorted(groups.items()):
+        if k_ in days or not all(e["status"]["type"].get("completed") for e in evs):
+            continue
+        last = max(parse_time(e["date"]) for e in evs)
+        if now_utc() - last > timedelta(hours=30):     # an old day (e.g. after a restart): never posted late
+            days.append(k_)
+            continue
+        _RF_RACE["busy"] = True
+        days.append(k_)                                 # one try per day; a failed build is logged, not retried in a loop
+        day_name = datetime.strptime(k_, "%Y-%m-%d").strftime("%A")
+        _threading.Thread(target=_rf_race_post, args=(k_, f"after {day_name}'s games"), daemon=True).start()
+        return
+
+
+_rick_feed_tick_race = rick_feed_tick
+
+
+def rick_feed_tick(st):
+    try:
+        _rf_race_tick(st)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"chumps race tick: {e}")
+    return _rick_feed_tick_race(st)
 
 
 if __name__ == "__main__":
