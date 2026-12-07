@@ -18324,10 +18324,10 @@ def _fpl_journey(d):
 
 def _fpl_chart(j, n_mgr):
     """SVG: league position line (top = 1st) over GW points bars vs the league average."""
-    W, Hh = 740, 560
-    L, R, T = 34, 12, 16
-    top_h = 270
-    bar_t, bar_h = T + top_h + 56, 170
+    W, Hh = 456, 262
+    L, R, T = 24, 6, 11
+    top_h = 112
+    bar_t, bar_h = T + top_h + 40, 78
     n = max(1, len(j))
     step = (W - L - R) / n
     x = lambda i: L + step * (i + .5)
@@ -18339,18 +18339,19 @@ def _fpl_chart(j, n_mgr):
         yy = y(p)
         s.append(f"<line x1='{L}' x2='{W - R}' y1='{yy:.1f}' y2='{yy:.1f}' stroke='rgba(255,255,255,{.10 if p in (1, n_mgr) else .04})'/>")
         if p in (1, n_mgr) or p % 3 == 0:
-            s.append(f"<text x='{L - 8}' y='{yy + 4:.1f}' fill='#7d879b' font-size='12' font-weight='800' text-anchor='end'>{p}</text>")
+            s.append(f"<text x='{L - 8}' y='{yy + 4:.1f}' fill='#7d879b' font-size='12' font-weight='800' text-anchor='end' font-size='10.5'>{p}</text>")
     pts = " ".join(f"{x(i):.1f},{y(r['pos']):.1f}" for i, r in enumerate(j))
-    s.append(f"<polyline points='{pts}' fill='none' stroke='#00ff87' stroke-width='3.5' stroke-linejoin='round'/>")
+    s.append(f"<polyline points='{pts}' fill='none' stroke='#00ff87' stroke-width='3' stroke-linejoin='round'/>")
+    rad = max(4.0, min(9.0, step * .4))
     for i, r in enumerate(j):
         last = i == len(j) - 1
-        s.append(f"<circle cx='{x(i):.1f}' cy='{y(r['pos']):.1f}' r='{11 if last else 9}' fill='{'#00ff87' if last else '#0f2a22'}' "
+        s.append(f"<circle cx='{x(i):.1f}' cy='{y(r['pos']):.1f}' r='{rad + (1.5 if last else 0):.1f}' fill='{'#00ff87' if last else '#0f2a22'}' "
                  f"stroke='#00ff87' stroke-width='2'/>")
-        s.append(f"<text x='{x(i):.1f}' y='{y(r['pos']) + 4.5:.1f}' fill='{'#062b18' if last else '#e9fff4'}' font-size='12.5' "
-                 f"font-weight='900' text-anchor='middle'>{r['pos']}</text>")
-    s.append(f"<text x='{L}' y='{T + top_h + 34}' fill='#9aa3b5' font-size='12' font-weight='800' letter-spacing='1.2'>"
+        s.append(f"<text x='{x(i):.1f}' y='{y(r['pos']) + 4.5:.1f}' fill='{'#062b18' if last else '#e9fff4'}' font-size='10.5' "
+                 f"font-weight='900' text-anchor='middle'>{r['pos'] if rad >= 7 else ''}</text>")
+    s.append(f"<text x='{L}' y='{T + top_h + 24}' fill='#9aa3b5' font-size='10' font-weight='800' letter-spacing='1.2'>"
              "GW POINTS (AFTER HITS) · WHITE TICK = LEAGUE AVERAGE</text>")
-    bw = min(30, step * .62)
+    bw = min(22, step * .62)
     for i, r in enumerate(j):
         bh = bar_h * r["pts"] / mx
         good = r["pts"] >= r["lg_avg"]
@@ -18358,9 +18359,9 @@ def _fpl_chart(j, n_mgr):
                  f"fill='{'#00c86a' if good else '#c2185b'}' opacity='.9'/>")
         ay = bar_t + bar_h - bar_h * r["lg_avg"] / mx
         s.append(f"<line x1='{x(i) - bw / 2 - 3:.1f}' x2='{x(i) + bw / 2 + 3:.1f}' y1='{ay:.1f}' y2='{ay:.1f}' stroke='#fff' stroke-width='2.5'/>")
-        s.append(f"<text x='{x(i):.1f}' y='{min(bar_t + bar_h - bh, ay) - 7:.1f}' fill='#e6e9f0' font-size='13' font-weight='900' "
-                 f"text-anchor='middle'>{r['pts']}</text>")
-        s.append(f"<text x='{x(i):.1f}' y='{Hh - 2}' fill='#7d879b' font-size='11.5' font-weight='800' text-anchor='middle'>{r['gw']}</text>")
+        s.append(f"<text x='{x(i):.1f}' y='{min(bar_t + bar_h - bh, ay) - 5:.1f}' fill='#e6e9f0' font-size='10.5' font-weight='900' "
+                 f"text-anchor='middle'>{r['pts'] if step >= 20 else ''}</text>")
+        s.append(f"<text x='{x(i):.1f}' y='{Hh - 2}' fill='#7d879b' font-size='10' font-weight='800' text-anchor='middle'>{r['gw'] if step >= 16 or r['gw'] % 5 == 0 else ''}</text>")
     s.append("</svg>")
     return "".join(s)
 
@@ -18428,7 +18429,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     my_pts = f"{me['proj']:.0f} proj" if live_now and me["to_play"] else str(me["total"])
     head = (f"<div class='fp-hl'><b>{H.escape(me['name'])} · {my_pos}{_ord(my_pos)} of {n} · "
             f"{my_pts} pts</b>"
-            f"<div>{' · '.join(bits)}<br>🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
+            f"<div>{' · '.join(bits)} · 🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
             f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one</div></div>")
     livebar = ("<div class='fp-live'><b>🔴 LIVE · AS IT STANDS</b> GW points are live (captain, chips, auto-subs, hits); the order counts "
                f"FPL's expected points for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} still to play</div>") if live_now else ""
@@ -18514,15 +18515,39 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     body = (f"<div class='fp-top'><span>⚽ {H.escape(d['league'].upper())} · MY FPL · GAMEWEEK {d['gw']} · {H.escape(stamp.upper())}</span>"
             f"<span class='pill{' lv' if live_now else ''}'>{'🔴 LIVE' if live_now else 'GW ' + str(d['gw']) + ' FINAL'}</span></div>"
             f"{head}{livebar}"
-            f"<div class='fp-h'>MY SEASON · LEAGUE POSITION EACH GAMEWEEK</div>"
-            f"<div class='fp-j'><div class='fp-ch'>{_fpl_chart(j, n)}</div><div class='fp-mt'>{mine_html}</div></div>"
-            f"<div class='fp-h'>THE LEAGUE</div><div class='fp-t'>{''.join(rows)}</div>"
+            f"<div class='fp-2'><div><div class='fp-h'>THE LEAGUE</div><div class='fp-t'>{''.join(rows)}</div></div>"
+            f"<div><div class='fp-h'>MY SEASON · LEAGUE POSITION &amp; GW POINTS</div><div class='fp-ch'>{_fpl_chart(j, n)}</div>"
+            f"<div class='fp-mt'>{mine_html}</div></div></div>"
             f"<div class='fp-h'>TALKING POINTS</div><div class='fp-f'>{tiles_html}</div>"
             f"<div class='fp-n'>▲▼ = places moved this gameweek · SQUAD £ = FPL team value including money in the bank (bank underneath) · "
             f"MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, worked out from transfers "
             f"(FPL doesn't publish it) · chips: green = still to play, gold = playing now, struck = used · odds: each manager's form, "
             f"simulated {FPL_SIMS:,} times over the rest of the season</div>")
-    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS, width=1180)
+    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS.replace("width:1180px", "width:1400px") + FPL_WIDE_CSS, width=1400)
+
+
+# Rick: "the original format, like the NFL/NBA ones, that level of width and size of post": one landscape card
+FPL_WIDE_CSS = """
+body,.card{width:1400px!important}
+.fp-top{font-size:17px;letter-spacing:1.8px}.fp-top .pill{font-size:14px;padding:4px 12px}
+.fp-hl{margin-top:8px;padding:8px 14px}.fp-hl b{font-size:25px}.fp-hl div,.fp-hl div b{font-size:16.5px}
+.fp-live{margin-top:6px;padding:5px 12px;font-size:14px}
+.fp-h{font-size:12px;letter-spacing:1.4px;margin:8px 2px 4px}
+.fp-2{display:grid;grid-template-columns:minmax(0,1fr) 476px;gap:12px}
+.fp-t{padding:4px 10px}
+.fr{grid-template-columns:24px 30px minmax(0,1fr) 42px 64px 80px 52px 24px 120px 118px;gap:7px;height:47px;font-size:18px;padding:0 4px}
+.fr.h{height:24px;font-size:10.5px;letter-spacing:1px}.fr.h .c{font-size:10.5px!important}
+.fr .mv{font-size:13px}.fr .m b{font-size:17.5px}.fr .m small{font-size:12px}
+.fr .tt small,.fr .v small,.fr .c small{font-size:11px}.fr .v,.fr .c{font-size:15.5px}
+.ch{gap:3px}.ch span{font-size:10px;padding:2px 3px;min-width:25px;border-radius:5px}
+.ob span{font-size:13px}.ob .fptr,.ob .fpfl{height:7px}.ob .fptr{margin-top:3px}
+.fp-ch{padding:4px 10px}
+.fp-mt{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.fp-mt .ft{padding:5px 10px;min-height:0}.fp-mt .ft b{font-size:15.5px;margin-top:1px}.fp-mt .ft div{font-size:12px;margin-top:1px;line-height:1.25}
+.ft .c{font-size:10.5px;letter-spacing:1.1px}
+.fp-f{gap:8px}.fp-f .ft{min-height:0;padding:6px 12px}.fp-f .ft b{font-size:16px}.fp-f .ft div{font-size:12.5px;line-height:1.25}
+.fp-n{font-size:12px;margin-top:6px}
+"""
 
 
 def _fpl_k(v):
