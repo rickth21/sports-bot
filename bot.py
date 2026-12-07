@@ -1742,6 +1742,32 @@ def _official_standings(sport, lid, upto, scores, rec):
         cur.update(w=int(x.get("wins") or 0), l=int(x.get("losses") or 0), t=int(x.get("ties") or 0), pf=pf, pa=pa)
 
 
+def _team_strength(scores, rids):
+    """Each team's true weekly strength from its scores so far (7 Dec 2026: the old 2-week pull to the league average
+    let a few lucky or unlucky weeks count as skill, so a 3-4 team with high PF looked safer than a 5-2 one).
+    How far to pull towards the league average is learnt from the league itself: weekly noise within a team vs the
+    real spread between teams. Returns (mean, uncertainty of that mean, weekly game sd)."""
+    allp = [p for v in scores.values() for p in v if p > 0] or [100.0]
+    lg = sum(allp) / len(allp)
+    tot_sd = (sum((p - lg) ** 2 for p in allp) / max(1, len(allp) - 1)) ** 0.5 if len(allp) > 1 else 20.0
+    per = {r: [p for p in scores.get(r, []) if p > 0] for r in rids}
+    dof = sum(max(0, len(v) - 1) for v in per.values())
+    if dof >= 8:
+        within = (sum(sum((p - sum(v) / len(v)) ** 2 for p in v) for v in per.values() if len(v) > 1) / dof) ** 0.5
+        ms_ = [sum(v) / len(v) for v in per.values() if v]
+        n_avg = sum(len(v) for v in per.values() if v) / max(1, len(ms_))
+        mm = sum(ms_) / len(ms_)
+        between_var = sum((m - mm) ** 2 for m in ms_) / max(1, len(ms_) - 1)
+        true_var = max(between_var - within ** 2 / n_avg, (0.2 * within) ** 2)
+        k = min(12.0, max(2.0, within ** 2 / true_var))
+    else:
+        within, k = 0.85 * tot_sd, 4.0
+    within = max(within, 1.0)
+    mean = {r: (sum(per[r]) + k * lg) / (len(per[r]) + k) for r in rids}
+    psd = {r: within / (len(per[r]) + k) ** 0.5 for r in rids}
+    return mean, psd, within
+
+
 def simulate_odds(sport, settings, scores, rec, upto, sims=4000):
     """Monte Carlo: rest of the regular season (real schedule) + playoffs. Returns {rid: (playoff%, title%)}."""
     lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
@@ -1749,14 +1775,8 @@ def simulate_odds(sport, settings, scores, rec, upto, sims=4000):
     po_start = int(s.get("playoff_week_start") or 15)
     n_po = int(s.get("playoff_teams") or 6)
     rids = list(rec.keys())
-    allpts = [p for v in scores.values() for p in v if p > 0]
-    lg_mean = sum(allpts) / len(allpts) if allpts else 100
-    sd = (sum((p - lg_mean) ** 2 for p in allpts) / max(1, len(allpts) - 1)) ** 0.5 if allpts else 20
-    mean = {}
-    for r in rids:
-        v = [p for p in scores.get(r, []) if p > 0]
-        mean[r] = (sum(v) + 2 * lg_mean) / (len(v) + 2)
-    sd = max(sd * 0.85, 1.0)
+    mean0, psd, sd = _team_strength(scores, rids)
+    mean = dict(mean0)
     sched = []
     for wk in range(upto + 1, po_start):
         try:
@@ -1781,6 +1801,7 @@ def simulate_odds(sport, settings, scores, rec, upto, sims=4000):
         return a if rnd.gauss(mean[a], sd) >= rnd.gauss(mean[b], sd) else b
 
     for _ in range(sims):
+        mean.update({r: rnd.gauss(mean0[r], psd[r]) for r in rids})   # how good each team really is: uncertain too
         w = {r: rec[r]["w"] + 0.5 * rec[r]["t"] for r in rids}
         pf = {r: rec[r]["pf"] for r in rids}
         for pairs in sched:
@@ -2224,11 +2245,8 @@ def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=400
     rids = list(live["rosters"].keys())
     for r in rids:
         rec.setdefault(r, {"w": 0, "l": 0, "t": 0, "pf": 0.0})
-    allp = [p for v in scores.values() for p in v if p > 0] or [100.0]
-    lg = sum(allp) / len(allp)
-    sd = max(0.85 * (sum((p - lg) ** 2 for p in allp) / max(1, len(allp) - 1)) ** 0.5, 1.0)
-    mean = {r: (sum(p for p in scores.get(r, []) if p > 0) + 2 * lg) / (len([p for p in scores.get(r, []) if p > 0]) + 2)
-            for r in rids}
+    mean0, psd, sd = _team_strength(scores, rids)
+    mean = dict(mean0)
     players = sleeper_players(sport)
     frac, cur, left = {}, {}, {}
     for r in rids:
@@ -2260,6 +2278,7 @@ def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=400
         return a if rnd.gauss(mean[a], sd) >= rnd.gauss(mean[b], sd) else b
 
     for _ in range(sims):
+        mean.update({r: rnd.gauss(mean0[r], psd[r]) for r in rids})
         w = {r: rec[r]["w"] + 0.5 * rec[r]["t"] for r in rids}
         pf = {r: rec[r]["pf"] for r in rids}
         won = {}
@@ -2304,7 +2323,7 @@ def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=400
                   "po_w": 100 * c["po_w"] / c["w"] if c["w"] else None,
                   "po_l": 100 * c["po_l"] / c["l"] if c["l"] else None,
                   "cur": cur[r], "left": left[r], "rec": rec[r],
-                  "proj": cur[r] + ((exp_override or {}).get(r) or (mean[r] * frac[r], 0))[0]}
+                  "proj": cur[r] + ((exp_override or {}).get(r) or (mean0[r] * frac[r], 0))[0]}
     return out
 
 
