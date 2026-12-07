@@ -3643,7 +3643,13 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
             f"{left} regular-season week{'s' if left != 1 else ''} to go, including this one · "
             f"odds simulate the rest of this week and every week after, 4,000 times</div>"
             f"<div class='sec'>THIS WEEK'S MATCHUPS · WIN CHANCE RIGHT NOW</div>{compact_matchups_html(live, ol, live['pairs'])}")
-    return _card("--a:#d97757;--h:#5b7bd5", body, extra_css=RACE_CSS, width=1100)
+    # 7 Dec 2026 (Rick: "on the far right of these posts, there should be a large american football or NBA basketball
+    # so people can tell the difference instantly"): big sport ball at the right end of the headline box
+    ball = "🏀" if sport == "nba" else "🏈"
+    sport_css = (f".hl{{position:relative!important;padding-right:96px!important;min-height:58px}}"
+                 f".hl::after{{content:'{ball}';position:absolute;right:18px;top:50%;transform:translateY(-50%);"
+                 f"font-size:60px;line-height:1;filter:drop-shadow(0 3px 8px rgba(0,0,0,.45))}}")
+    return _card("--a:#d97757;--h:#5b7bd5", body, extra_css=RACE_CSS + sport_css, width=1100)
 
 
 def maybe_daily_race(st):
