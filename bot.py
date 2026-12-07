@@ -9853,7 +9853,7 @@ def readable_inline(html_text):
         floor_k = 9.5
         if "class='wbg'" in html_text or "class='wn'" in html_text:
             return html_text                                  # weekly boards / pre-game card: sized by their own code
-        if "class='fp-top'" in html_text:
+        if "class='fp-top'" in html_text or "class='sg-top'" in html_text:
             return html_text                                  # FPL cards: tall phone-shaped, sized by their own code
         if "<div class='rt'>" in html_text or "class='rc'" in html_text or "class='card shc'" not in html_text \
                 and not any(k in html_text for k in ("class='otg'", "class='lsx'", "class='pl2'", "class='gl'")):
@@ -18511,6 +18511,12 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     ]
     tiles_html = "".join(f"<div class='ft'><div class='c'>{H.escape(c)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
                          for c, b, x in tiles)
+    coach_h = "TALKING POINTS"
+    try:                                   # Rick: the bottom row is about him: what to do better + the next deadline
+        tiles_html = _fpl_coach_tiles(d, me, order, val, rem_gw)
+        coach_h = "MY COACH · WHAT TO DO BETTER &amp; WHAT'S NEXT"
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"FPL coach tiles: {e}")
 
     body = (f"<div class='fp-top'><span>⚽ {H.escape(d['league'].upper())} · MY FPL · GAMEWEEK {d['gw']} · {H.escape(stamp.upper())}</span>"
             f"<span class='pill{' lv' if live_now else ''}'>{'🔴 LIVE' if live_now else 'GW ' + str(d['gw']) + ' FINAL'}</span></div>"
@@ -18518,7 +18524,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
             f"<div class='fp-2'><div><div class='fp-h'>THE LEAGUE</div><div class='fp-t'>{''.join(rows)}</div></div>"
             f"<div><div class='fp-h'>MY SEASON · LEAGUE POSITION &amp; GW POINTS</div><div class='fp-ch'>{_fpl_chart(j, n)}</div>"
             f"<div class='fp-mt'>{mine_html}</div></div></div>"
-            f"<div class='fp-h'>TALKING POINTS</div><div class='fp-f'>{tiles_html}</div>"
+            f"<div class='fp-h'>{coach_h}</div><div class='fp-f'>{tiles_html}</div>"
             f"<div class='fp-n'>▲▼ = places moved this gameweek · SQUAD £ = FPL team value including money in the bank (bank underneath) · "
             f"MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, worked out from transfers "
             f"(FPL doesn't publish it) · chips: green = still to play, gold = playing now, struck = used · odds: each manager's form, "
@@ -18575,8 +18581,8 @@ def fpl_build(why, now=None):
     return content, {"fpl_race.png": png}
 
 
-def _fpl_send(method, url, content, files):
-    pl = {"content": content, "attachments": [{"id": i, "filename": n} for i, n in enumerate(files)]}
+def _fpl_send(method, url, content, files, extra=None):
+    pl = {"content": content, "attachments": [{"id": i, "filename": n} for i, n in enumerate(files)], **(extra or {})}
     body, ctype = _post_body(pl, files)
     req = urllib.request.Request(url, data=body, method=method,
                                  headers={"Content-Type": ctype, "Authorization": f"Bot {BOT_TOKEN}",
@@ -18686,6 +18692,549 @@ def main():
     if os.environ.get("KEEPALIVE") == "1" and BOT_TOKEN and not DRY_RUN:
         _threading.Thread(target=_fpl_loop, name="fpl-race", daemon=True).start()
     return _main_fpl()
+
+
+
+# ================================ FPL COACH (Rick only) ================================
+# Rick: "it should be related all to me with suggestions and improvements ... the day before each deadline i should get
+# a @ and it should suggest me my lineup or transfers ... then keep track of what i lock in and your suggestions and we
+# track and compare". So:
+#   * ~24h before every deadline: @Rick in #rick-fpl with one card: transfers, XI, bench order, captain, chip advice,
+#     built from his real squad, selling prices, bank and free transfers.
+#   * after the deadline: what he locked in is recorded next to the suggestion; when the GW is finished both are scored
+#     (the suggestion with the same captain / vice / auto-sub / chip rules and its own hits).
+#   * the main FPL card's bottom row is now his coach: captaincy, bench, transfers/hits, chips, the leaks, the race.
+# xP: FPL's own expected points (ep_next) for the coming GW; for the two after it, the same scoring rate scaled by
+# fixture difficulty (FPL FDR) and availability.  Public API only: no logins, no paid tools.
+FPL_RICK_DISCORD = "423233693012721664"                 # rickth21 (server owner)
+FPL_COACH = ROOT / "fpl_coach.json"
+FPL_SUGGEST_BEFORE = 24 * 3600
+_FDR_M = {1: 1.22, 2: 1.10, 3: 1.0, 4: 0.86, 5: 0.74}
+_FPL_POS = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
+
+
+def _coach_load():
+    try:
+        return json.loads(FPL_COACH.read_text())
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _coach_save(c):
+    FPL_COACH.write_text(json.dumps(c))
+
+
+def _fpl_fixmap(fixtures):
+    out = {}
+    for f in fixtures:
+        ev = f.get("event")
+        if not ev:
+            continue
+        out.setdefault(ev, {}).setdefault(f["team_h"], []).append((f["team_a"], True, int(f.get("team_h_difficulty") or 3)))
+        out.setdefault(ev, {}).setdefault(f["team_a"], []).append((f["team_h"], False, int(f.get("team_a_difficulty") or 3)))
+    return out
+
+
+def _fpl_xp(boot, fixtures, gw, n=3):
+    fm = _fpl_fixmap(fixtures)
+    out = {}
+    for e in boot["elements"]:
+        t = e["team"]
+        ep = max(0.0, float(e.get("ep_next") or 0))
+        f0 = fm.get(gw, {}).get(t, [])
+        bad = e["status"] in ("i", "s", "u", "n")
+        cop = e.get("chance_of_playing_next_round")
+        avail = 1.0 if e["status"] == "a" else (float(cop) / 100 if cop is not None else (0.0 if bad else 0.5))
+        ppg = max(0.0, float(e.get("points_per_game") or 0))
+        per_game = (ep / max(avail, 0.25) / max(1, len(f0))) if (ep > 0 and f0) else ppg
+        base = max(0.0, 0.5 * per_game + 0.5 * ppg)          # FPL's short-term view blended with the season rate
+        xs = [ep]
+        for k in range(1, n):
+            fs = fm.get(gw + k, {}).get(t, [])
+            a = 1.0 if e["status"] == "a" else min(1.0, avail + 0.3 * k)
+            xs.append(base * a * sum(_FDR_M[min(5, max(1, dd))] for _, _, dd in fs))
+        out[e["id"]] = xs
+    return out, fm
+
+
+def _fpl_rick_squad(boot, gw_cur):
+    """Rick's 15 as they stand after his last deadline, with real selling prices (bought price from his transfer
+    history, or his GW1 price; FPL keeps half of any rise, rounded down)."""
+    hist = _fpl(f"entry/{FPL_ME}/history/")
+    fh = {int(c["event"]) for c in hist.get("chips") or [] if c["name"] == "freehit"}
+    pk = _fpl(f"entry/{FPL_ME}/event/{gw_cur}/picks/")
+    if pk.get("active_chip") == "freehit" and gw_cur > 1:          # a Free Hit squad reverts after the week
+        pk = _fpl(f"entry/{FPL_ME}/event/{gw_cur - 1}/picks/")
+    bank = int((pk.get("entry_history") or {}).get("bank") or 0)
+    bought = {}
+    for t in sorted(_fpl(f"entry/{FPL_ME}/transfers/"), key=lambda t: t["time"]):
+        if int(t["event"]) not in fh:
+            bought[t["element_in"]] = int(t["element_in_cost"])
+    els = {e["id"]: e for e in boot["elements"]}
+    sq = []
+    for p in pk["picks"]:
+        el = els[p["element"]]
+        now = int(el["now_cost"])
+        buy = bought.get(p["element"])
+        if buy is None:
+            try:
+                h = _fpl(f"element-summary/{p['element']}/")["history"]
+                buy = int(h[0]["value"]) if h else now
+            except Exception:  # noqa: BLE001
+                buy = now
+        sell = now if now <= buy else buy + (now - buy) // 2
+        sq.append({"id": p["element"], "sell": sell})
+    return sq, bank, hist
+
+
+def _fpl_pick_xi(ids, x1, etype):
+    gks = sorted([i for i in ids if etype[i] == 1], key=lambda i: -x1[i])
+    by = {k: sorted([i for i in ids if etype[i] == k], key=lambda i: -x1[i]) for k in (2, 3, 4)}
+    best = None
+    for dn in range(3, 6):
+        for mn in range(2, 6):
+            fn = 10 - dn - mn
+            if not 1 <= fn <= 3 or len(by[2]) < dn or len(by[3]) < mn or len(by[4]) < fn:
+                continue
+            sel = by[2][:dn] + by[3][:mn] + by[4][:fn]
+            s = sum(x1[i] for i in sel)
+            if best is None or s > best[0]:
+                best = (s, sel)
+    xi = gks[:1] + best[1]
+    rest = sorted([i for i in ids if i not in xi and etype[i] != 1], key=lambda i: -x1[i])
+    return xi, gks[1:2] + rest
+
+
+def fpl_suggest():
+    """The bot's advice for the next deadline, from Rick's real squad."""
+    boot = _fpl("bootstrap-static/")
+    fixtures = _fpl("fixtures/")
+    nxt = next((e for e in boot["events"] if e.get("is_next")), None)
+    cur = next((e for e in boot["events"] if e.get("is_current")), None)
+    if not nxt or not cur:
+        return None
+    gw = int(nxt["id"])
+    d = fpl_data()
+    me = next(m for m in d["mgrs"] if m["id"] == FPL_ME)
+    sq, bank, _hist = _fpl_rick_squad(boot, int(cur["id"]))
+    xp, fm = _fpl_xp(boot, fixtures, gw)
+    els = {e["id"]: e for e in boot["elements"]}
+    etype = {i: e["element_type"] for i, e in els.items()}
+    hv = lambda i: xp[i][0] + .8 * xp[i][1] + .6 * xp[i][2]   # noqa: E731
+    ids = [s["id"] for s in sq]
+    sell = {s["id"]: s["sell"] for s in sq}
+    from collections import Counter
+    tc = Counter(els[i]["team"] for i in ids)
+
+    def best_move(cur_ids, money):
+        best = None
+        for o in cur_ids:
+            budget = sell[o] + money
+            for e in boot["elements"]:
+                if e["element_type"] != etype[o] or e["id"] in cur_ids or int(e["now_cost"]) > budget:
+                    continue
+                cop = e.get("chance_of_playing_next_round")
+                if e["status"] in ("i", "s", "u", "n") or (cop is not None and cop < 75):
+                    continue
+                if e["team"] != els[o]["team"] and tc[e["team"]] >= 3:
+                    continue
+                g = hv(e["id"]) - hv(o)
+                if best is None or g > best[0]:
+                    best = (g, o, e["id"])
+        return best
+
+    ft = int(me["ft"])
+    moves, hits, money, cur_ids = [], 0, bank, list(ids)
+    first_gain = None
+    for k in range(min(ft, 3) + 1):
+        b = best_move(cur_ids, money)
+        if not b:
+            break
+        g, o, i = b
+        if first_gain is None:
+            first_gain = (g, o, i)
+        free = k < ft
+        if g < (1.5 if free else 6.0):          # a free move needs +1.5 xP over 3 GWs; a -4 needs +6
+            break
+        moves.append({"out": o, "in": i, "gain": round(g, 1), "hit": not free,
+                      "out_p": sell[o], "in_p": int(els[i]["now_cost"])})
+        money += sell[o] - int(els[i]["now_cost"])
+        sell[i] = int(els[i]["now_cost"])
+        tc[els[o]["team"]] -= 1
+        tc[els[i]["team"]] += 1
+        cur_ids = [i if x == o else x for x in cur_ids]
+        if not free:
+            hits += 4
+            break
+    x1 = {i: xp[i][0] for i in cur_ids}
+    xi, bench = _fpl_pick_xi(cur_ids, x1, etype)
+    cap, vice = sorted(xi, key=lambda i: -x1[i])[:2]
+    left = [n for n, ev in me["chip_state"] if not ev]
+    blanks = [i for i in xi if not fm.get(gw, {}).get(els[i]["team"])]
+    dgw = [i for i in xi if len(fm.get(gw, {}).get(els[i]["team"], [])) > 1]
+    bench_x = sum(x1[i] for i in bench)
+    chip, why = None, ""
+    if "freehit" in left and len(blanks) >= 3:
+        chip, why = "freehit", f"{len(blanks)} of your XI have no game"
+    elif "bboost" in left and bench_x >= 13:
+        chip, why = "bboost", f"your bench is projected {bench_x:.1f} pts"
+    elif "3xc" in left and (x1[cap] >= 10 or cap in dgw):
+        chip, why = "3xc", f"{els[cap]['web_name']} projects {x1[cap]:.1f}" + (" with two games" if cap in dgw else "")
+    elif left and gw == 19:
+        chip, why = (("bboost", "first-half chips expire tonight: use it or lose it") if "bboost" in left else
+                     (left[0], "first-half chips expire tonight: use it or lose it"))
+    if not chip:
+        why = (f"save {', '.join(_FPL_CHIP.get(c, c) for c in left)} for a double or blank gameweek" if left else
+               ("no chips left until GW20, when a new set of four unlocks" if gw < 20 else "all chips used"))
+    xp_total = sum(x1[i] for i in xi) + x1[cap] * (2 if chip == "3xc" else 1) + (bench_x if chip == "bboost" else 0) - hits
+    keep_xp = None
+    if moves:
+        kx = {i: xp[i][0] for i in ids}
+        kxi, kb = _fpl_pick_xi(ids, kx, etype)
+        keep_xp = sum(kx[i] for i in kxi) + max(kx[i] for i in kxi)
+    return {"gw": gw, "deadline": nxt["deadline_time"], "made": time.time(), "squad_gw": int(cur["id"]),
+            "xi": xi, "bench": bench, "cap": cap, "vice": vice, "moves": moves, "hits": hits, "chip": chip,
+            "chip_why": why, "bank_after": money, "bank": bank, "ft": ft, "xp": round(xp_total, 1),
+            "keep_xp": round(keep_xp, 1) if keep_xp is not None else None,
+            "first": list(first_gain) if first_gain else None,
+            "x1": {str(i): round(xp[i][0], 1) for i in set(cur_ids) | set(ids)},
+            "x3": {str(i): round(hv(i), 1) for i in set(cur_ids) | set(ids)},
+            "flags": [{"id": i, "news": els[i].get("news") or "", "cop": els[i].get("chance_of_playing_next_round")}
+                      for i in ids if els[i]["status"] != "a"]}
+
+
+def _fpl_fixture_txt(fm, gw, team, teams):
+    fs = fm.get(gw, {}).get(team, [])
+    if not fs:
+        return "no game"
+    return " + ".join(f"{teams.get(o, '?')} ({'H' if h else 'A'})" for o, h, _ in fs)
+
+
+FPL_SUG_CSS = """
+body,.card{width:1400px!important}
+.sg-top{display:flex;justify-content:space-between;align-items:center;font-size:17px;letter-spacing:1.8px;font-weight:800;color:#c9d1e3}
+.sg-top .pill{border:1.5px solid #ffd166;border-radius:10px;padding:4px 12px;color:#ffe3a3;white-space:nowrap;font-size:14px}
+.sg-hl{margin-top:8px;padding:9px 14px;border-radius:14px;background:rgba(0,255,135,.08);border-left:5px solid #00ff87}
+.sg-hl b{font-size:25px;font-weight:900}.sg-hl div{font-size:16px;color:#cfd5e1;margin-top:3px}.sg-hl div b{font-size:16px}
+.sg-2{display:grid;grid-template-columns:560px minmax(0,1fr);gap:12px;margin-top:10px}
+.sg-h{font-size:12px;letter-spacing:1.4px;color:#9aa3b5;font-weight:800;margin:0 2px 5px}
+.sg-b{background:rgba(255,255,255,.05);border-radius:14px;padding:10px 12px;margin-bottom:10px}
+.mvr{display:grid;grid-template-columns:minmax(0,1fr) 30px minmax(0,1fr) 70px;gap:8px;align-items:center;padding:6px 0}
+.mvr+.mvr{border-top:1px solid rgba(255,255,255,.07)}
+.mvr .o b,.mvr .i b{display:block;font-size:19px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mvr .o small,.mvr .i small{display:block;font-size:12.5px;color:#9aa3b5}
+.mvr .o b{color:#ff8fa3}.mvr .i b{color:#00ff87}.mvr .ar{font-size:22px;color:#9aa3b5;text-align:center}
+.mvr .g{font-size:18px;font-weight:900;color:#00ff87;text-align:right}.mvr .g small{display:block;font-size:11px;color:#9aa3b5;font-weight:700}
+.sg-line{font-size:15.5px;color:#d6dbe6;line-height:1.4}.sg-line b{color:#fff}
+.sg-big{font-size:21px;font-weight:900}.sg-big small{font-size:14px;color:#9aa3b5;font-weight:700;margin-left:6px}
+.pitch{background:linear-gradient(180deg,rgba(0,200,106,.16),rgba(0,200,106,.06));border:1px solid rgba(0,255,135,.18);border-radius:14px;padding:8px 10px}
+.prow{display:flex;justify-content:center;gap:8px;margin:6px 0}
+.pl{width:132px;background:rgba(10,16,28,.72);border-radius:10px;padding:6px 6px;text-align:center;position:relative}
+.pl b{display:block;font-size:15.5px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pl small{display:block;font-size:11.5px;color:#aab3c5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pl .x{font-size:13px;font-weight:900;color:#00ff87}
+.pl.new{box-shadow:0 0 0 2px #00ff87}
+.pl .cb{position:absolute;top:-7px;right:-6px;background:#ffd166;color:#1b1305;font-size:11px;font-weight:900;border-radius:999px;
+ width:21px;height:21px;line-height:21px;text-align:center}
+.pl .cb.v{background:#c9d1e3}
+.bench{display:flex;justify-content:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed rgba(255,255,255,.18)}
+.bench .pl{background:rgba(10,16,28,.5);opacity:.9}
+.sg-n{font-size:12px;color:#9aa3b5;margin-top:6px;line-height:1.35}
+.sg-top span,.sg-hl b,.sg-hl div,.mvr b,.mvr small,.pl b,.pl small,.sg-line,.sg-big{text-transform:none!important;letter-spacing:0!important}
+"""
+
+
+def _fpl_vs_txt(c):
+    sc = [(int(g), s["score"]) for g, s in (c.get("sugg") or {}).items() if s.get("score")]
+    if not sc:
+        return None
+    r = sum(s["rick"] for _, s in sc)
+    b = sum(s["bot"] for _, s in sc)
+    wins = sum(1 for _, s in sc if s["rick"] > s["bot"])
+    losses = sum(1 for _, s in sc if s["bot"] > s["rick"])
+    return r, b, len(sc), wins, losses, sorted(sc)
+
+
+def fpl_suggest_html(s, boot=None, fixtures=None):
+    import html as H
+    boot = boot or _fpl("bootstrap-static/")
+    fixtures = fixtures or _fpl("fixtures/")
+    els = {e["id"]: e for e in boot["elements"]}
+    teams = {t["id"]: t["short_name"] for t in boot["teams"]}
+    fm = _fpl_fixmap(fixtures)
+    gw = s["gw"]
+    x1 = {int(k): v for k, v in s["x1"].items()}
+    x3 = {int(k): v for k, v in s["x3"].items()}
+    new = {m["in"] for m in s["moves"]}
+    dl = parse_time(s["deadline"]).astimezone(UK).strftime("%a %-d %b %H:%M")
+    nm = lambda i: H.escape(els[i]["web_name"])   # noqa: E731
+    if s["moves"]:
+        mv = "".join(
+            f"<div class='mvr'><div class='o'><b>{nm(m['out'])}</b><small>{teams[els[m['out']]['team']]} · sell £{m['out_p'] / 10:.1f}m · "
+            f"{x3[m['out']]:.1f} xP</small></div><div class='ar'>→</div>"
+            f"<div class='i'><b>{nm(m['in'])}</b><small>{teams[els[m['in']]['team']]} · £{m['in_p'] / 10:.1f}m · {x3[m['in']]:.1f} xP · "
+            f"{H.escape(_fpl_fixture_txt(fm, gw, els[m['in']]['team'], teams))}</small></div>"
+            f"<div class='g'>+{m['gain']:.1f}<small>{'−4 HIT' if m['hit'] else 'xP · 3 GWs'}</small></div></div>"
+            for m in s["moves"])
+        head = " · ".join(f"{els[m['out']]['web_name']} → {els[m['in']]['web_name']}" for m in s["moves"])
+    else:
+        f = s.get("first")
+        alt = (f"best option was {els[f[1]]['web_name']} → {els[f[2]]['web_name']} at only +{f[0]:.1f} xP over 3 GWs"
+               if f else "no move clears the bar")
+        mv = (f"<div class='sg-line'><span class='sg-big'>Roll the transfer</span><br>{H.escape(alt)}, so bank it: "
+              f"you'll have {min(s['ft'] + 1, 5)} free next week</div>")
+        head = "roll the transfer"
+    bank_txt = f"bank £{s['bank'] / 10:.1f}m → £{s['bank_after'] / 10:.1f}m · {s['ft']} free transfer{'s' if s['ft'] != 1 else ''}"
+    cap, vice = s["cap"], s["vice"]
+    chip_name = _FPL_CHIP_FULL.get(s["chip"], "") if s["chip"] else "No chip"
+    flags = "".join(f"<br>⚠️ <b>{nm(f['id'])}</b> {H.escape(f['news'] or 'flagged')}" for f in s["flags"][:3])
+
+    def card(i, bench=False):
+        cb = "<span class='cb'>C</span>" if i == cap else "<span class='cb v'>V</span>" if i == vice else ""
+        return (f"<div class='pl{' new' if i in new else ''}'>{cb}<b>{nm(i)}</b>"
+                f"<small>{H.escape(_fpl_fixture_txt(fm, gw, els[i]['team'], teams))}</small><span class='x'>{x1[i]:.1f} xP</span></div>")
+    rows = ""
+    for k in (1, 2, 3, 4):
+        rows += "<div class='prow'>" + "".join(card(i) for i in s["xi"] if els[i]["element_type"] == k) + "</div>"
+    bench = "<div class='bench'>" + "".join(card(i, True) for i in s["bench"]) + "</div>"
+    c = _coach_load()
+    vs = _fpl_vs_txt(c)
+    vs_txt = (f"Season so far: <b>you {vs[0]}</b> · <b>my picks {vs[1]}</b> over {vs[2]} GW{'s' if vs[2] != 1 else ''} "
+              f"(you won {vs[3]}, I won {vs[4]})" if vs else
+              "This is the first week we track: what you lock in vs these picks, scored when the gameweek ends")
+    keep = (f" · same XI without the move(s): {s['keep_xp']:.1f}" if s.get("keep_xp") is not None else "")
+    body = (f"<div class='sg-top'><span>⚽ MY FPL · GW{gw} PICKS FOR RICK</span><span class='pill'>⏰ DEADLINE {H.escape(dl.upper())}</span></div>"
+            f"<div class='sg-hl'><b>{H.escape(head[:1].upper() + head[1:])} · captain {nm(cap)} · {H.escape(chip_name)}</b>"
+            f"<div>Projected <b>{s['xp']:.1f} pts</b> this gameweek{keep} · {vs_txt}</div></div>"
+            f"<div class='sg-2'><div>"
+            f"<div class='sg-h'>TRANSFERS</div><div class='sg-b'>{mv}<div class='sg-line' style='margin-top:6px'>{H.escape(bank_txt)}</div></div>"
+            f"<div class='sg-h'>CAPTAIN</div><div class='sg-b sg-line'><span class='sg-big'>{nm(cap)}<small>{x1[cap]:.1f} xP · "
+            f"{H.escape(_fpl_fixture_txt(fm, gw, els[cap]['team'], teams))}</small></span><br>vice: <b>{nm(vice)}</b> {x1[vice]:.1f} xP</div>"
+            f"<div class='sg-h'>CHIP</div><div class='sg-b sg-line'><span class='sg-big'>{H.escape(chip_name)}</span><br>{H.escape(s['chip_why'])}{flags}</div>"
+            f"</div><div><div class='sg-h'>SUGGESTED XI · BENCH ORDER LEFT TO RIGHT</div>"
+            f"<div class='pitch'>{rows}{bench}</div></div></div>"
+            f"<div class='sg-n'>Built from your squad at the GW{s['squad_gw']} deadline: moves you've already made this week can't be seen until "
+            f"the deadline. Selling prices from your transfer history. xP = FPL's own expected points for GW{gw}; the 3-GW figure adds GW{gw + 1} "
+            f"and GW{gw + 2} at the same scoring rate scaled by fixture difficulty. A free move needs +1.5 xP over 3 GWs, a −4 hit needs +6. "
+            f"After the deadline I record what you locked in and score both when GW{gw} ends.</div>")
+    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_SUG_CSS, width=1400)
+
+
+def fpl_suggest_post(test=False):
+    s = fpl_suggest()
+    if not s:
+        return None
+    c = _coach_load()
+    if not test:
+        c.setdefault("sugg", {})[str(s["gw"])] = s
+        _coach_save(c)
+    png = render_card(fpl_suggest_html(s))
+    boot = _fpl("bootstrap-static/")
+    els = {e["id"]: e["web_name"] for e in boot["elements"]}
+    dl = parse_time(s["deadline"]).astimezone(UK).strftime("%a %-d %b %H:%M")
+    mv = (", ".join(f"{els[m['out']]} → {els[m['in']]}" for m in s["moves"]) if s["moves"] else "roll the transfer")
+    content = (f"<@{FPL_RICK_DISCORD}> ⏰ **GW{s['gw']} deadline {dl}** · my picks: {mv} · captain **{els[s['cap']]}** · "
+               f"{_FPL_CHIP_FULL.get(s['chip'], 'no chip') if s['chip'] else 'no chip'}")
+    if test:
+        return content, {"fpl_picks.png": png}
+    try:
+        _fpl_send("POST", f"https://discord.com/api/v10/channels/{FPL_CHANNEL}/messages", content, {"fpl_picks.png": png},
+                  extra={"allowed_mentions": {"users": [FPL_RICK_DISCORD]}})
+        _log_plain(f"FPL coach: GW{s['gw']} picks posted")
+    except urllib.error.HTTPError as e:
+        _log_plain(f"FPL coach: post failed {e.code} {e.read().decode(errors='ignore')[:200]}")
+    return s
+
+
+def _fpl_sugg_picks(s):
+    out = []
+    for k, i in enumerate(s["xi"] + s["bench"], 1):
+        out.append({"element": i, "position": k, "is_captain": i == s["cap"], "is_vice_captain": i == s["vice"]})
+    return out
+
+
+def _fpl_coach_tick():
+    """Post the picks ~24h before each deadline; after it, record what Rick locked in; when the GW ends, score both."""
+    boot = _fpl("bootstrap-static/")
+    evs = {int(e["id"]): e for e in boot["events"]}
+    nxt = next((e for e in boot["events"] if e.get("is_next")), None)
+    c = _coach_load()
+    posted = c.setdefault("posted", [])
+    if nxt:
+        left = (parse_time(nxt["deadline_time"]) - now_utc()).total_seconds()
+        if 0 < left <= FPL_SUGGEST_BEFORE and int(nxt["id"]) not in posted:
+            posted.append(int(nxt["id"]))
+            _coach_save(c)                                   # never twice, even if the post fails
+            fpl_suggest_post()
+            c = _coach_load()
+    changed = False
+    etype = {e["id"]: e["element_type"] for e in boot["elements"]}
+    for g, s in (c.get("sugg") or {}).items():
+        ev = evs.get(int(g))
+        if not ev or parse_time(ev["deadline_time"]) > now_utc():
+            continue
+        if "actual" not in s:
+            try:
+                pk = _fpl(f"entry/{FPL_ME}/event/{g}/picks/")
+                s["actual"] = {"picks": [{k: p[k] for k in ("element", "position", "is_captain", "is_vice_captain")} for p in pk["picks"]],
+                               "chip": pk.get("active_chip"), "hits": int((pk.get("entry_history") or {}).get("event_transfers_cost") or 0),
+                               "transfers": int((pk.get("entry_history") or {}).get("event_transfers") or 0)}
+                changed = True
+                _log_plain(f"FPL coach: GW{g} locked-in team recorded")
+            except Exception as e:  # noqa: BLE001
+                _log_plain(f"FPL coach: GW{g} picks not readable yet ({e})")
+        if "actual" in s and "score" not in s and ev.get("finished") and ev.get("data_checked"):
+            live = {e["id"]: e["stats"] for e in _fpl(f"event/{g}/live/").get("elements", [])}
+            pk = _fpl(f"entry/{FPL_ME}/event/{g}/picks/")
+            eh = pk.get("entry_history") or {}
+            rick = int(eh.get("points") or 0) - int(eh.get("event_transfers_cost") or 0)
+            bot_raw, _ = _fpl_live_points(_fpl_sugg_picks(s), s.get("chip"), live, lambda e: True, etype)
+            s["score"] = {"rick": rick, "bot": int(bot_raw) - int(s.get("hits") or 0)}
+            changed = True
+            _log_plain(f"FPL coach: GW{g} scored · Rick {rick} v picks {s['score']['bot']}")
+    if changed:
+        _coach_save(c)
+
+
+def _fpl_review(d):
+    """Per finished GW (cached for good): captain vs the best captain in Rick's XI, bench, transfers' first-GW return,
+    hits, chip returns."""
+    c = _coach_load()
+    rv = c.setdefault("review", {})
+    me = next(m for m in d["mgrs"] if m["id"] == FPL_ME)
+    hist = {int(h["event"]): h for h in me["hist"]}
+    todo = [g for g in sorted(hist) if str(g) not in rv]
+    if todo:
+        trs = _fpl(f"entry/{FPL_ME}/transfers/")
+        chips = {int(e): n for n, e in me["chips_used"]}
+        boot_ev = {int(e["id"]): e for e in _fpl("bootstrap-static/")["events"]}
+        for g in todo:
+            if not (boot_ev.get(g) or {}).get("finished"):
+                continue
+            try:
+                pk = _fpl(f"entry/{FPL_ME}/event/{g}/picks/")
+                live = {e["id"]: e["stats"] for e in _fpl(f"event/{g}/live/").get("elements", [])}
+            except Exception:  # noqa: BLE001
+                continue
+            P = lambda i: int((live.get(i) or {}).get("total_points") or 0)          # noqa: E731
+            M = lambda i: int((live.get(i) or {}).get("minutes") or 0)               # noqa: E731
+            xi = [p["element"] for p in pk["picks"] if p["position"] <= 11]
+            cap = next((p["element"] for p in pk["picks"] if p.get("is_captain")), None)
+            vice = next((p["element"] for p in pk["picks"] if p.get("is_vice_captain")), None)
+            lead = cap if cap and M(cap) > 0 else vice
+            played = [i for i in xi if M(i) > 0] or xi
+            best = max(played, key=P)
+            chip = chips.get(g)
+            ins = [(t["element_in"], t["element_out"]) for t in trs if int(t["event"]) == g]
+            rv[str(g)] = {"cap": cap, "cap_pts": P(lead) if lead else 0, "best": best, "best_pts": P(best),
+                          "cm": 3 if chip == "3xc" else 2, "bench": int(hist[g].get("points_on_bench") or 0),
+                          "hits": int(hist[g].get("event_transfers_cost") or 0), "chip": chip,
+                          "tr_gain": None if chip in ("wildcard", "freehit") else sum(P(i) - P(o) for i, o in ins),
+                          "n_tr": len(ins), "pts": int(hist[g]["points"]), "avg": (boot_ev.get(g) or {}).get("average_entry_score"),
+                          "bb_bench": sum(P(p["element"]) for p in pk["picks"] if p["position"] > 11) if chip == "bboost" else 0}
+        _coach_save(c)
+    return {int(k): v for k, v in rv.items()}
+
+
+def _fpl_coach_tiles(d, me, order, val, rem_gw):
+    import html as H
+    rv = _fpl_review(d)
+    els = d["names"]
+    gws = sorted(rv)
+    n = len(gws) or 1
+    miss = {g: (r["best_pts"] - r["cap_pts"]) * (r["cm"] - 1) for g, r in rv.items()}
+    cap_miss = sum(miss.values())
+    right = sum(1 for g in gws if miss[g] <= 0)
+    worst_c = max(gws, key=lambda g: miss[g]) if gws else None
+    bench_all = me["bench_all"]
+    lg_bench = sum(m["bench_all"] for m in d["mgrs"]) / len(d["mgrs"])
+    worst_b = max(gws, key=lambda g: rv[g]["bench"]) if gws else None
+    tg = [rv[g]["tr_gain"] for g in gws if rv[g]["tr_gain"] is not None]
+    hit_g = [g for g in gws if rv[g]["hits"]]
+    paid = sum(1 for g in hit_g if (rv[g]["tr_gain"] or 0) >= rv[g]["hits"])
+    chip_bits = []
+    for g in gws:
+        r = rv[g]
+        if r["chip"] == "3xc":
+            chip_bits.append(f"TC GW{g} +{r['cap_pts']}")
+        elif r["chip"] == "bboost":
+            chip_bits.append(f"BB GW{g} +{r['bb_bench']}")
+        elif r["chip"] in ("freehit", "wildcard") and r["avg"]:
+            chip_bits.append(f"{_FPL_CHIP.get(r['chip'])} GW{g} {r['pts'] - r['avg']:+d} v avg")
+    left = [nm for nm, ev in me["chip_state"] if not ev]
+    lead = order[0]
+    my_pos = next(i for i, m in enumerate(order, 1) if m["id"] == FPL_ME)
+    above = order[my_pos - 2] if my_pos > 1 else None
+    f5 = lambda m: sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:]))   # noqa: E731
+    c = _coach_load()
+    vs = _fpl_vs_txt(c)
+    nxt_s = None
+    try:
+        boot = _fpl("bootstrap-static/")
+        nxt = next((e for e in boot["events"] if e.get("is_next")), None)
+        if nxt:
+            nxt_s = (c.get("sugg") or {}).get(str(nxt["id"]))
+            pv = c.get("preview") or {}
+            if not nxt_s and pv.get("gw") == nxt["id"] and time.time() - pv.get("made", 0) < 6 * 3600:
+                nxt_s = pv
+            if not nxt_s:
+                nxt_s = fpl_suggest()
+                if nxt_s:
+                    c = _coach_load()
+                    c["preview"] = nxt_s
+                    _coach_save(c)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"FPL coach preview: {e}")
+    tiles = []
+    if nxt_s:
+        dl = parse_time(nxt_s["deadline"]).astimezone(UK).strftime("%a %H:%M")
+        mv = (" · ".join(f"{els.get(m['out'], '?')} → {els.get(m['in'], '?')}" for m in nxt_s["moves"]) if nxt_s["moves"] else "Roll the transfer")
+        tiles.append((f"NEXT · GW{nxt_s['gw']} DEADLINE {dl.upper()}", mv,
+                      f"captain {els.get(nxt_s['cap'], '?')} · {_FPL_CHIP_FULL.get(nxt_s['chip'], 'no chip') if nxt_s['chip'] else 'no chip'} · "
+                      f"full picks + @ 24h before"))
+    tiles.append(("YOU v MY PICKS", (f"You {vs[0]} · picks {vs[1]}" if vs else "Starts this gameweek"),
+                  (f"over {vs[2]} GW{'s' if vs[2] != 1 else ''} · you won {vs[3]}, picks won {vs[4]}" if vs else
+                   "I score what you lock in against my picks every GW")))
+    if gws:
+        r = rv[worst_c]
+        tiles.append(("CAPTAINCY", f"−{cap_miss} pts vs best in your XI",
+                      f"right pick {right}/{len(gws)} GWs · worst GW{worst_c}: {els.get(r['cap'], '?')} {r['cap_pts']} v {els.get(r['best'], '?')} {r['best_pts']}"))
+        tiles.append(("BENCH", f"{bench_all} pts on the bench",
+                      f"league avg {lg_bench:.0f} · worst GW{worst_b}: {rv[worst_b]['bench']} · start the higher-xP player"))
+        tiles.append(("TRANSFERS & HITS", f"{sum(tg):+d} pts in their first GW",
+                      f"{sum(r['n_tr'] for g, r in rv.items() if r['tr_gain'] is not None)} moves (excl. WC/FH) · hits −{me['hits_all']}: "
+                      f"{paid}/{len(hit_g)} paid back that week"))
+        tiles.append(("CHIPS REVIEW", " · ".join(chip_bits[:2]) or "none played",
+                      (" · ".join(chip_bits[2:]) + " · " if chip_bits[2:] else "")
+                      + ("left: " + ", ".join(_FPL_CHIP.get(x, x) for x in left) if left else "new set GW20: save for doubles/blanks")))
+        leaks = sorted([("captaincy", cap_miss), ("bench", bench_all - lg_bench if bench_all > lg_bench else 0),
+                        ("hits", me["hits_all"])], key=lambda x: -x[1])
+        tiles.append(("BIGGEST LEAK", f"{leaks[0][0].capitalize()} −{leaks[0][1]:.0f}",
+                      f"then {leaks[1][0]} −{leaks[1][1]:.0f}, {leaks[2][0]} −{leaks[2][1]:.0f}"
+                      + (" (bench = above league avg)" if "bench" in (leaks[0][0], leaks[1][0]) else "")))
+    if above:
+        gap = val(above) - val(me)
+        tiles.append(("THE CHASE", f"+{gap / max(rem_gw, 1):.1f}/GW to pass {_fpl_short(above['name'])}",
+                      f"{gap:.0f} pts · top needs +{(val(lead) - val(me)) / max(rem_gw, 1):.1f}/GW · last 5: you {f5(me):.0f}, "
+                      f"{_fpl_short(lead['name'])} {f5(lead):.0f}"))
+    return "".join(f"<div class='ft'><div class='c'>{H.escape(a)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
+                   for a, b, x in tiles[:8])
+
+
+_fpl_loop_pre_coach = _fpl_loop
+
+
+def _fpl_loop():
+    while True:
+        try:
+            _fpl_tick()
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"FPL race: {e}")
+        try:
+            _fpl_coach_tick()
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"FPL coach: {e}")
+        time.sleep(300)
 
 
 if __name__ == "__main__":
