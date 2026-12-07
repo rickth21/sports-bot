@@ -18354,7 +18354,7 @@ def fpl_stats_html(d, odds, stamp):
         orank = f"{m['overall']:,}" if m["overall"] else "–"
         rows.append(f"<div class='fz{' me' if m['id'] == FPL_ME else ''}'><span class='nm'><b>{H.escape(m['name'])}</b>"
                     f"<small>#{orank} overall</small></span>"
-                    f"<span class='v'><b>£{m['value'] / 10:.1f}m</b><small>£{m['bank'] / 10:.1f}m bank</small></span>"
+                    f"<span class='v'><b>£{(m['value'] + m['bank']) / 10:.1f}m</b><small>incl. £{m['bank'] / 10:.1f}m bank</small></span>"
                     f"<span class='c'><b>{m['transfers']}</b><small>{'-' + str(m['hits_all']) if m['hits_all'] else 'no hits'}</small></span>"
                     f"<span class='c'><b>{m['ft']}</b></span><span class='ch'>{chips}</span></div>")
     names = d["names"]
@@ -18415,7 +18415,7 @@ def fpl_stats_html(d, odds, stamp):
             f"<div class='fs-h'>THIS WEEK &amp; THIS SEASON</div><div class='fp-f'>{tiles_html}</div>"
             f"<div class='fp-n'>MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, "
             f"worked out from each manager's transfers (FPL doesn't publish it) · chips: green = still to play, gold = playing "
-            f"now, struck through = used · squad £ = selling value at the last deadline</div>")
+            f"now, struck through = used · squad £ = team value + money in the bank at the last deadline</div>")
     return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS, width=720)
 
 
@@ -18426,10 +18426,21 @@ def fpl_build(why, now=None):
     stamp = now.strftime("%a %-d %b · %H:%M")
     png1 = render_card(fpl_card_html(d, odds, rem_gw, mu, stamp, why))
     png2 = render_card(fpl_stats_html(d, odds, stamp))
+    # Rick: "fpl should always only be 1 post": both cards stacked into one tall image, one message
+    import io
+    from PIL import Image
+    a_, b_ = Image.open(io.BytesIO(png1)).convert("RGB"), Image.open(io.BytesIO(png2)).convert("RGB")
+    if b_.width != a_.width:
+        b_ = b_.resize((a_.width, round(b_.height * a_.width / b_.width)), Image.LANCZOS)
+    both = Image.new("RGB", (a_.width, a_.height + b_.height), (12, 16, 28))
+    both.paste(a_, (0, 0))
+    both.paste(b_, (0, a_.height))
+    buf = io.BytesIO()
+    both.save(buf, "PNG", optimize=True)
     live_now = not d["gw_over"]
     content = (f"⚽ **{d['league']} · FPL race** · GW{d['gw']} · "
                f"{'live, as it stands at ' + now.strftime('%H:%M') if live_now else why}")
-    return content, {"fpl_race.png": png1, "fpl_stats.png": png2}
+    return content, {"fpl_race.png": buf.getvalue()}
 
 
 def _fpl_send(method, url, content, files):
