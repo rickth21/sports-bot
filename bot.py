@@ -3481,15 +3481,15 @@ RACE_CSS = """
 """
 
 
-def playoff_race_html(ctx, prev, title_date):
+def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     import html as H
     live, ol, base, week = ctx["live"], ctx["ol"], ctx["base"], ctx["week"]
-    league = CONFIG["nfl"].get("league_name", "League")
-    settings = league_settings("nfl").get("settings", {})
+    league = CONFIG[sport].get("league_name", "League")
+    settings = league_settings(sport).get("settings", {})
     po_start, n_po = int(settings.get("playoff_week_start") or 15), int(settings.get("playoff_teams") or 6)
-    _, rec = _history("nfl", week - 1)
+    _, rec = _history(sport, week - 1)
     try:                                   # mathematically clinched / eliminated, from the finished weeks only
-        status = playoff_status(league_settings("nfl"), rec, week - 1) if rec else {}
+        status = playoff_status(league_settings(sport), rec, week - 1) if rec else {}
     except Exception as e:  # noqa: BLE001
         _log_plain(f"race status skipped: {e}")
         status = {}
@@ -3510,7 +3510,7 @@ def playoff_race_html(ctx, prev, title_date):
                 x_ = rec.setdefault(r_, {"w": 0, "l": 0, "t": 0, "pf": 0.0})
                 x_["w" if won else "l"] += 1
         try:
-            status = playoff_status(league_settings("nfl"), rec, week)
+            status = playoff_status(league_settings(sport), rec, week)
         except Exception as e:  # noqa: BLE001
             _log_plain(f"race projected status skipped: {e}")
 
@@ -3534,7 +3534,7 @@ def playoff_race_html(ctx, prev, title_date):
             return f"<span class='chip out'>❌ {'OUT IF IT HOLDS' if pj_ else 'ELIMINATED'}</span>"
         if k == "alive" and po < 0.5:
             return "<span class='chip mir'>NEEDS A MIRACLE</span>"
-        if k == "alive" and s_.get("magic"):
+        if k == "alive" and s_.get("magic") and s_["magic"] <= 3:
             m = s_["magic"]
             return f"<span class='chip alive'>{m} WIN{'S' if m != 1 else ''} TO CLINCH</span>"
         return "<span class='chip alive'>IN THE HUNT</span>" if k else "<span></span>"
@@ -3554,9 +3554,13 @@ def playoff_race_html(ctx, prev, title_date):
                     f"<span class='o2'><span>{ti:.0f}%</span><div class='rb'><div style='width:{min(100, max(ti * 2.5, 1.5)):.1f}%;"
                     f"background:linear-gradient(90deg,#e8b13c,#ffe08a)'></div></div></span></div>")
     left = max(0, po_start - week)
-    body = (f"<div class='top'><div class='lg'><img src='{NFL_LOGO}'>{H.escape(league.upper())} · PLAYOFF RACE · "
-            f"{H.escape(title_date.upper())}</div><div class='pill'>WEEK {week} IN PROGRESS</div></div>"
-            f"<div class='rt'>{''.join(rows)}</div>"
+    # 7 Dec 2026 (Rick: "mention this is live during the gameweek based on current projections")
+    livebar = ("<div class='livebar'><b>🔴 LIVE DURING THE GAMEWEEK · AS IT STANDS</b> Records, order, status and odds "
+               "count this week's games as they're projected to finish right now (current projections), "
+               "so they move as the games are played</div>") if proj_wk else ""
+    body = (f"<div class='top'><div class='lg'><img src='{NBA_LOGO if sport == 'nba' else NFL_LOGO}'>{H.escape(league.upper())} · PLAYOFF RACE · "
+            f"{H.escape(title_date.upper())}</div><div class='pill'>{'🔴 LIVE · ' if proj_wk else ''}WEEK {week} {'AS IT STANDS' if proj_wk else 'IN PROGRESS'}</div></div>"
+            f"{livebar}<div class='rt'>{''.join(rows)}</div>"
             f"<div class='race-note'>{'*W-L and order count this week as finishing as projected right now (live win chance) · ' if proj_wk else 'Current standings (record, then points for) · '}top {n_po} make the playoffs (dashed line) · playoffs start week {po_start} · "
             f"{left} regular-season week{'s' if left != 1 else ''} to go, including this one · "
             f"odds simulate the rest of this week and every week after, 4,000 times</div>"
@@ -9704,14 +9708,20 @@ DENSE_CSS = """
 .tr2 .m,.cm .n{white-space:normal!important;line-height:1.1}
 """
 RACE_BIG_CSS = """
-.rr2{grid-template-columns:34px minmax(0,1fr) 228px 70px 80px 80px 250px 170px!important;height:44px!important;font-size:22px!important}
+.rr2{grid-template-columns:34px minmax(0,1fr) 300px 76px 80px 80px 250px 170px!important;height:44px!important;font-size:22px!important}
+.rr2>span:nth-child(3){overflow:hidden}
+.livebar{margin-top:10px;padding:8px 14px;border-radius:10px;background:rgba(255,77,77,.10);border:1px solid rgba(255,107,107,.45);
+ font-size:17px;line-height:1.3;color:#e6e9f0}.livebar b{color:#ff8a8a;margin-right:8px;letter-spacing:.5px}
+.cmp .cm{align-items:center!important}
+.cmp .mt2{margin-top:0!important;grid-template-columns:58px 1fr 58px!important}
+.cmp .mt2 b:first-child{text-align:right}.cmp .mt2 b:last-child{text-align:left}
 .rr2.h{height:30px!important;font-size:16px!important;letter-spacing:1px!important}
 .rr2 .chip{font-size:16px!important;padding:4px 10px!important;letter-spacing:.6px!important}
 .rr2 .o{grid-template-columns:62px 1fr 54px!important}.rr2 .o2{grid-template-columns:60px 1fr!important}
 .mv{font-size:18px!important}
 .race-note{display:none!important}
 .cmp{grid-template-columns:1fr 1fr!important;gap:8px 14px!important}
-.cmp .cm{font-size:21px!important;padding:8px 14px!important;grid-template-columns:minmax(0,1fr) 170px minmax(0,1fr)!important}
+.cmp .cm{font-size:21px!important;padding:8px 14px!important;grid-template-columns:minmax(0,1fr) 230px minmax(0,1fr)!important}
 .cmp .cm .n{white-space:nowrap;overflow:visible!important;text-overflow:clip!important}
 .cmp .mt2 b{font-size:20px!important}
 """
@@ -17605,7 +17615,7 @@ def _slash_handle(ix):
     try:
         got, png = _po_fresh()
         if png:
-            txt = f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}"
+            txt = f"📈 **PLAYOFF ODDS** · live, as it stands at {got[2]:%H:%M} · asked for by {by}"
             if _ix_edit(ix, txt, png):
                 _log_plain(f"/playoffs for {by}: posted")
             elif discord(NFL_HOOK, [], "playoffs.png", content=txt, files={"playoffs.png": png}):
@@ -17779,6 +17789,78 @@ def _nfl_expected(live, week, gofteam, players):
             var = sum(((a_ + b_ * pj) ** 2) * f for pj, f, _ in items) + (team_ * mu) ** 2
             out[r] = (mu, max(var, 1e-6))
     return now_, week_
+
+
+
+# ===================================================================== /playoffsnba (7 Dec 2026)
+# Rick: "also add another command /playoffsnba". Same card as /playoffs, for the Rickth21 NBA league: live during
+# the week (this week's matchups counted as they're projected to finish right now). Own cache and 60 s limit.
+
+SLASH_CMDS.append({"name": "playoffsnba", "type": 1,
+                   "description": "Live playoff odds for the Rickth21 NBA league, up to date right now"})
+_PO_NBA = {"posted": 0.0}
+
+
+def _po_card_nba():
+    import copy
+    st = copy.deepcopy(_NFL_ST.get("st") or load_state())   # read-only copy
+    live, ol, base = nba_ctx(st)
+    if not (live and ol):
+        return None
+    ctx = {"live": live, "ol": ol, "base": base, "week": int(live["week"])}
+    prev = {str(r): (base.get(r) or ol[r])["po"] for r in ol}          # change since the week started
+    now = datetime.now(UK)
+    fav = max(ol, key=lambda r: ol[r]["title"])
+    mover = max(ol, key=lambda r: abs(ol[r]["po"] - prev[str(r)]))
+    d = ol[mover]["po"] - prev[str(mover)]
+    embed = {"author": {"name": f"NBA · {CONFIG['nba'].get('league_name', 'League')}", "icon_url": NBA_LOGO},
+             "color": 0xC9082A,
+             "title": (f"Biggest mover this week: {live['rosters'][mover]['manager']} {'▲' if d >= 0 else '▼'}{abs(d):.0f} "
+                       f"to {ol[mover]['po']:.0f}%") if abs(d) >= 1 else "Playoff race update",
+             "description": f"🏆 Title favourite: **{live['rosters'][fav]['manager']}** {ol[fav]['title']:.0f}%"}
+    return playoff_race_html(ctx, prev, now.strftime("%a %-d %b · %H:%M"), sport="nba"), embed, now
+
+
+def _po_fresh_nba(max_age=PO_FRESH_FOR):
+    c = _PO_NBA.get("cache")
+    if c and time.time() - c[0] < max_age:
+        return c[1], c[2]
+    t0 = time.time()
+    got = _po_card_nba()
+    png = render_card(_inject_headline(got[0], got[1])) if got else None
+    if png:
+        _PO_NBA["cache"] = (time.time(), got, png)
+    _log_plain(f"/playoffsnba: card built in {time.time() - t0:.1f}s")
+    return got, png
+
+
+_slash_handle_nfl = _slash_handle
+
+
+def _slash_handle(ix):
+    name = ((ix.get("data") or {}).get("name") or "")
+    if name != "playoffsnba":
+        return _slash_handle_nfl(ix)
+    u = (ix.get("member") or {}).get("user") or ix.get("user") or {}
+    by = u.get("global_name") or u.get("username") or "someone"
+    if time.time() - _PO_NBA["posted"] < PO_CMD_COOLDOWN:
+        _ix_reply(ix, {"type": 4, "data": {"flags": 64, "content": "🏀 NBA playoff odds were posted under a minute ago, "
+                                                                   "just scroll up a little."}})
+        return
+    _PO_NBA["posted"] = time.time()
+    _ix_reply(ix, {"type": 5})
+    try:
+        got, png = _po_fresh_nba()
+        if png:
+            txt = f"🏀 **NBA PLAYOFF ODDS** · live, as it stands at {got[2]:%H:%M} · asked for by {by}"
+            if _ix_edit(ix, txt, png, "playoffsnba.png"):
+                _log_plain(f"/playoffsnba for {by}: posted")
+            return
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        _log_plain(f"/playoffsnba for {by}: {e} · {traceback.format_exc()[-400:]}")
+    _PO_NBA["posted"] = 0.0
+    _ix_edit(ix, "Couldn't build the NBA playoff odds just now, try again in a minute.")
 
 
 if __name__ == "__main__":
