@@ -18217,6 +18217,7 @@ def fpl_odds(d, sims=FPL_SIMS):
     mu = {m["id"]: (sum(m["weeks"]) + 3 * lg_mu) / (len(m["weeks"]) + 3) for m in ms}
     first = {m["id"]: 0 for m in ms}
     last = {m["id"]: 0 for m in ms}
+    posn = {m["id"]: [0] * len(ms) for m in ms}            # how often each manager finishes 1st..nth
     rnd = _r.Random(7)
     for _ in range(sims):
         tot = {}
@@ -18229,6 +18230,12 @@ def fpl_odds(d, sims=FPL_SIMS):
         o = sorted(tot, key=lambda k: -tot[k])
         first[o[0]] += 1
         last[o[-1]] += 1
+        for k, i in enumerate(o):
+            posn[i][k] += 1
+    # projected finish: everyone ordered by their average simulated finishing place; plus their likeliest place
+    avg = {i: sum((k + 1) * c for k, c in enumerate(v)) / sims for i, v in posn.items()}
+    d["proj_pos"] = {i: (k, avg[i], max(range(len(v)), key=lambda k2: v[k2]) + 1, 100 * max(v) / sims)
+                     for k, i in enumerate(sorted(avg, key=lambda i: avg[i]), 1) for v in [posn[i]]}
     return {i: (100 * first[i] / sims, 100 * last[i] / sims) for i in first}, rem_gw, mu
 
 
@@ -18384,9 +18391,9 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     p1, pl = odds[FPL_ME]
 
     # ---- the table: original layout + squad £ / moves / FT / chips columns
-    rows = ["<div class='fr h'><span>#</span><span></span><span>MANAGER</span><span>GW</span><span>TOTAL</span>"
-            "<span>SQUAD £</span><span class='c' style='font-size:13px'>MOVES</span><span class='c' style='font-size:13px'>FT*</span>"
-            "<span>CHIPS LEFT</span><span>WIN / FINISH LAST</span></div>"]
+    rows = ["<div class='fr h'><span>#</span><span></span><span>MANAGER</span><span>GW</span><span class='toth'>TOTAL</span>"
+            "<span>PROJ</span><span>SQUAD £</span><span class='c' style='font-size:13px'>MOVES</span><span class='c' style='font-size:13px'>FT*</span>"
+            "<span>CHIPS LEFT</span><span>WIN / LAST</span></div>"]
     for i, m in enumerate(order, 1):
         a1, al = odds[m["id"]]
         dv = prev_rank[m["id"]] - i
@@ -18405,9 +18412,11 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
         gap = "leader" if i == 1 else f"-{val(lead) - val(m):.0f}"
         gwt = f"{m['gw']}" + (f"<small>{m['to_play']} to play</small>" if live_now and m["to_play"] else "")
         orank = f"#{_fpl_k(m['overall'])}" if m["overall"] else ""
+        sub_ = f"{orank} · {H.escape(m['team'])}" if orank else H.escape(m["team"])
         rows.append(f"<div class='fr{' me' if m['id'] == FPL_ME else ''}'><span class='k'>{i}</span>{mv}"
-                    f"<span class='m'><b>{H.escape(m['name'])}</b><small>{H.escape(m['team'])} · {orank}</small></span>"
-                    f"<span class='g'>{gwt}</span><span class='tt'>{tot}<small>{gap}</small></span>"
+                    f"<span class='m'><b>{H.escape(m['name'])}</b><small>{sub_}</small></span>"
+                    f"<span class='g'>{gwt}</span><span class='tt tot'>{tot}<small>{gap}</small></span>"
+                    f"{_fpl_proj_cell(d, m['id'], i)}"
                     f"<span class='v'>{_fpl_m(m['value'])}<small>{_fpl_m(m['bank'])} bank</small></span>"
                     f"<span class='c'>{m['transfers']}<small>{'-' + str(m['hits_all']) if m['hits_all'] else 'no hits'}</small></span>"
                     f"<span class='c'>{m['ft']}</span><span class='ch'>{chips}</span>"
@@ -18430,7 +18439,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     head = (f"<div class='fp-hl'><b>{H.escape(me['name'])} · {my_pos}{_ord(my_pos)} of {n} · "
             f"{my_pts} pts</b>"
             f"<div>{' · '.join(bits)} · 🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
-            f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one</div></div>")
+            f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one{_fpl_proj_head(d)}</div></div>")
     livebar = ("<div class='fp-live'><b>🔴 LIVE · AS IT STANDS</b> GW points are live (captain, chips, auto-subs, hits); the order counts "
                f"FPL's expected points for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} still to play</div>") if live_now else ""
 
@@ -18468,6 +18477,10 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     ]
     mine_html = "".join(f"<div class='ft'><div class='c'>{H.escape(c)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
                         for c, b, x in mine[:8])
+    try:
+        mine_html = _fpl_mine_tiles(d, me, j, order, my_pos, live_now)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"FPL tiles: {e}")
 
     # ---- the league's talking points (everything the earlier cards tracked)
     gws_ = sorted(ms, key=lambda m: -m["gw"])
@@ -18527,9 +18540,9 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
             f"<div class='fp-h'>{coach_h}</div><div class='fp-f'>{tiles_html}</div>"
             f"<div class='fp-n'>▲▼ = places moved this gameweek · SQUAD £ = FPL team value including money in the bank (bank underneath) · "
             f"MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, worked out from transfers "
-            f"(FPL doesn't publish it) · chips: green = still to play, gold = playing now, struck = used · odds: each manager's form, "
-            f"simulated {FPL_SIMS:,} times over the rest of the season</div>")
-    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS.replace("width:1180px", "width:1400px") + FPL_WIDE_CSS, width=1400)
+            f"(FPL doesn't publish it) · chips: green = still to play, gold = playing now, struck = used · odds and PROJ (projected finish): each "
+            f"manager's form, simulated {FPL_SIMS:,} times over the rest of the season</div>")
+    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS.replace("width:1180px", "width:1400px") + FPL_WIDE_CSS + FPL_TILE_CSS, width=1400)
 
 
 # Rick: "the original format, like the NFL/NBA ones, that level of width and size of post": one landscape card
@@ -18541,7 +18554,7 @@ body,.card{width:1400px!important}
 .fp-h{font-size:12px;letter-spacing:1.4px;margin:8px 2px 4px}
 .fp-2{display:grid;grid-template-columns:minmax(0,1fr) 476px;gap:12px}
 .fp-t{padding:4px 10px}
-.fr{grid-template-columns:24px 30px minmax(0,1fr) 42px 64px 80px 52px 24px 120px 118px;gap:7px;height:47px;font-size:18px;padding:0 4px}
+.fr{grid-template-columns:22px 28px minmax(0,1fr) 34px 82px 46px 78px 48px 22px 116px 112px;gap:7px;height:47px;font-size:18px;padding:0 4px}
 .fr.h{height:24px;font-size:10.5px;letter-spacing:1px}.fr.h .c{font-size:10.5px!important}
 .fr .mv{font-size:13px}.fr .m b{font-size:17.5px}.fr .m small{font-size:12px}
 .fr .tt small,.fr .v small,.fr .c small{font-size:11px}.fr .v,.fr .c{font-size:15.5px}
@@ -18553,7 +18566,32 @@ body,.card{width:1400px!important}
 .ft .c{font-size:10.5px;letter-spacing:1.1px}
 .fp-f{gap:8px}.fp-f .ft{min-height:0;padding:6px 12px}.fp-f .ft b{font-size:16px}.fp-f .ft div{font-size:12.5px;line-height:1.25}
 .fp-n{font-size:12px;margin-top:6px}
+.fr .g{font-size:15px;color:#9aa3b5;font-weight:800}
+.fr .tot{font-size:27px;font-weight:900;color:#fff;background:rgba(255,255,255,.07);border-radius:9px;padding:3px 8px;
+ text-align:center;line-height:1}
+.fr .tot small{font-size:11.5px;color:#aab3c5;margin-top:2px}
+.fr.me .tot{background:rgba(0,255,135,.16);color:#eafff4}
+.fr.h .toth{color:#fff;text-align:center}
 """
+
+
+def _fpl_proj_cell(d, mid, now_pos):
+    pp = (d.get("proj_pos") or {}).get(mid)
+    if not pp:
+        return "<span class='tt'>–</span>"
+    k = pp[0]
+    arrow = ("<small style='color:#00ff87'>▲ from " + f"{now_pos}{_ord(now_pos)}</small>" if k < now_pos else
+             "<small style='color:#ff8fa3'>▼ from " + f"{now_pos}{_ord(now_pos)}</small>" if k > now_pos else "<small>holds</small>")
+    return f"<span class='tt'>{k}{_ord(k)}{arrow}</span>"
+
+
+def _fpl_proj_head(d):
+    pp = (d.get("proj_pos") or {}).get(FPL_ME)
+    if not pp:
+        return ""
+    k, avg, best, pc = pp
+    return (f"<br>📈 Projected finish: <b>{k}{_ord(k)}</b> (average {avg:.1f} over {FPL_SIMS:,} simulated seasons; "
+            f"likeliest {best}{_ord(best)}, {pc:.0f}%)")
 
 
 def _fpl_k(v):
@@ -19136,32 +19174,120 @@ def _fpl_review(d):
     return {int(k): v for k, v in rv.items()}
 
 
+FPL_TILE_CSS = """
+.tl{display:grid;grid-template-columns:38px minmax(0,1fr);gap:10px;align-items:start;padding:8px 11px;border-radius:13px;
+ background:linear-gradient(135deg,rgba(var(--tc),.15),rgba(255,255,255,.035) 62%);border:1px solid rgba(var(--tc),.30)}
+.t-g{--tc:0,230,130}.t-r{--tc:255,99,132}.t-y{--tc:255,200,90}.t-b{--tc:100,170,255}.t-n{--tc:150,160,180}
+.tl .ic{width:38px;height:38px;border-radius:11px;background:rgba(var(--tc),.20);display:flex;align-items:center;justify-content:center;
+ font-size:20px;line-height:1}
+.tl .lb{font-size:10.5px;letter-spacing:1.1px;color:#9aa3b5;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl .bg2{font-size:20px;font-weight:900;line-height:1.15;color:#fff;margin-top:1px}
+.t-g .bg2 em{color:#6dffb6}.t-r .bg2 em{color:#ff98ad}.t-y .bg2 em{color:#ffdc85}.t-b .bg2 em{color:#9ccaff}.t-n .bg2 em{color:#fff}
+.tl .bg2 em{font-style:normal}
+.tl .bg2 small{font-size:13px;color:#aab3c5;font-weight:700;margin-left:4px}
+.tl .sb{font-size:12px;color:#c3cad8;margin-top:2px;line-height:1.28}
+.tl .sb b{color:#fff}
+.tl .mt{height:6px;border-radius:9px;background:rgba(255,255,255,.10);margin-top:5px;overflow:hidden;position:relative}
+.tl .mt i{display:block;height:100%;border-radius:9px;background:rgb(var(--tc))}
+.tl .mt u{position:absolute;top:-2px;width:2px;height:10px;background:#fff;border-radius:2px}
+.tl .cbg{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.tl .cbg span{font-size:11px;font-weight:900;padding:2px 6px;border-radius:6px;white-space:nowrap}
+.cbg .p{background:rgba(0,230,130,.22);color:#7dffc0}.cbg .m{background:rgba(255,99,132,.22);color:#ffa3b6}
+.cbg .u{background:rgba(255,255,255,.08);color:#8f98ab}.cbg .o{background:#00e682;color:#062b18}
+.tl .lk{display:grid;grid-template-columns:64px minmax(0,1fr) 30px;gap:6px;align-items:center;font-size:11.5px;color:#c3cad8;margin-top:3px}
+.tl .lk .b{height:7px;border-radius:9px;background:rgba(255,255,255,.08);overflow:hidden}.tl .lk .b i{display:block;height:100%;
+ background:linear-gradient(90deg,#c2185b,#ff6b8b);border-radius:9px}
+.tl .lk span:last-child{text-align:right;font-weight:900;color:#ff98ad}
+.tl .mv2{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:16px;font-weight:900;line-height:1.25}
+.tl .mv2 .o{color:#ff98ad}.tl .mv2 .i{color:#6dffb6}.tl .mv2 .a{color:#9aa3b5;font-size:13px}
+.tl,.tl *{text-transform:none!important;letter-spacing:0!important;text-align:left}
+.tl .lb{letter-spacing:1.1px!important}.tl .lk span:last-child{text-align:right}
+.tl .cbg,.tl .mv2{justify-content:flex-start}
+.fp-mt{gap:7px!important}.fp-f{gap:8px!important}
+"""
+
+
+def _fpl_tile(icon, label, big, sub="", tone="n", extra=""):
+    return (f"<div class='tl t-{tone}'><div class='ic'>{icon}</div><div><div class='lb'>{label}</div>"
+            f"<div class='bg2'>{big}</div>{extra}{f'<div class=sb>{sub}</div>' if sub else ''}</div></div>")
+
+
+def _fpl_meter(frac, tick=None):
+    frac = max(0.0, min(1.0, frac))
+    t = f"<u style='left:{max(0.0, min(1.0, tick)) * 100:.1f}%'></u>" if tick is not None else ""
+    return f"<div class='mt'><i style='width:{max(frac * 100, 3):.1f}%'></i>{t}</div>"
+
+
+def _fpl_mine_tiles(d, me, j, order, my_pos, live_now):
+    """Rick's numbers as visual tiles (icon, colour by good/bad, one big figure, a meter or badges)."""
+    import html as H
+    ms = d["mgrs"]
+    n = len(ms)
+    out = []
+    vr = 1 + sum(1 for m in ms if m["value"] > me["value"])
+    out.append(_fpl_tile("💰", "SQUAD VALUE", f"<em>{_fpl_m(me['value'])}</em><small>{vr}{_ord(vr)} of {n}</small>",
+                         f"team {_fpl_m(me['value'] - me['bank'])} + <b>{_fpl_m(me['bank'])}</b> bank", "b",
+                         _fpl_meter((n - vr) / max(1, n - 1))))
+    out.append(_fpl_tile("🔁", "TRANSFERS", f"<em>{me['transfers']}</em><small>{me['ft']} free next</small>",
+                         (f"hits <b>−{me['hits_all']}</b>" if me["hits_all"] else "no hits taken"),
+                         "r" if me["hits_all"] >= 12 else "y" if me["hits_all"] else "g"))
+    cap_good = me["cap_pts"] >= 12
+    out.append(_fpl_tile("🎖️", "CAPTAIN THIS GW", f"<em>{H.escape(me['cap'])} {me['cap_pts']}</em><small>pts</small>",
+                         f"GW{d['gw']}: <b>{me['gw']}</b> pts" + (f" · {me['to_play']} to play" if live_now and me["to_play"] else ""),
+                         "g" if cap_good else "y"))
+    oranks = [r for r in j if r["orank"]]
+    bor = min(oranks, key=lambda r: r["orank"]) if oranks else None
+    prev = oranks[-2]["orank"] if len(oranks) > 1 else None
+    up = prev and me["overall"] and me["overall"] < prev
+    out.append(_fpl_tile("🌍", "OVERALL RANK", f"<em>{_fpl_k(me['overall']) if me['overall'] else '–'}</em>"
+                         + (f"<small>{'▲' if up else '▼'} from {_fpl_k(prev)}</small>" if prev else ""),
+                         f"best <b>{_fpl_k(bor['orank'])}</b> (GW{bor['gw']})" if bor else "", "g" if up else "r"))
+    if j:
+        bestgw = max(j, key=lambda r: r["pts"])
+        worstgw = min(j, key=lambda r: r["pts"])
+        beat = sum(1 for r in j if r["pts"] >= r["lg_avg"])
+        out.append(_fpl_tile("📊", "BEAT LEAGUE AVG", f"<em>{beat}/{len(j)}</em><small>gameweeks</small>",
+                             f"best <b>{bestgw['pts']}</b> GW{bestgw['gw']} · worst <b>{worstgw['pts']}</b> GW{worstgw['gw']}",
+                             "g" if beat * 2 >= len(j) else "r", _fpl_meter(beat / len(j), 0.5)))
+    f5 = sum(me["weeks"][-5:]) / max(1, len(me["weeks"][-5:]))
+    lg5 = sum(sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:])) for m in ms) / n
+    top5 = max(sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:])) for m in ms)
+    out.append(_fpl_tile("🔥" if f5 >= lg5 else "🧊", "FORM · LAST 5", f"<em>{f5:.0f}</em><small>pts/GW</small>",
+                         f"league avg <b>{lg5:.0f}</b> · best <b>{top5:.0f}</b>", "g" if f5 >= lg5 else "r",
+                         _fpl_meter(f5 / max(top5, 1), lg5 / max(top5, 1))))
+    if j:
+        start = j[0]["pos"]
+        hi = min(j, key=lambda r: (r["pos"], -r["gw"]))
+        lo = max(j, key=lambda r: (r["pos"], r["gw"]))
+        out.append(_fpl_tile("📍", "LEAGUE POSITION", f"<em>{my_pos}{_ord(my_pos)}</em><small>started {start}{_ord(start)}</small>",
+                             f"high <b>{hi['pos']}{_ord(hi['pos'])}</b> GW{hi['gw']} · low <b>{lo['pos']}{_ord(lo['pos'])}</b> GW{lo['gw']}",
+                             "g" if my_pos < start else "r" if my_pos > start else "n"))
+    used = {nm: ev for nm, ev in me["chips_used"]}
+    badges = "".join(
+        f"<span class='{'u' if ev else 'o'}'>{_FPL_CHIP.get(nm, nm)}{' GW' + str(ev) if ev else ''}</span>"
+        for nm, ev in sorted(me["chip_state"], key=lambda x: list(_FPL_CHIP).index(x[0]) if x[0] in _FPL_CHIP else 9))
+    left = [nm for nm, ev in me["chip_state"] if not ev]
+    out.append(_fpl_tile("🃏", "CHIPS", f"<em>{len(left)} left</em>" + ("<small>new set GW20</small>" if not left and d['gw'] < 20 else ""),
+                         "", "g" if left else "n", f"<div class='cbg'>{badges}</div>"))
+    return "".join(out[:8])
+
+
 def _fpl_coach_tiles(d, me, order, val, rem_gw):
     import html as H
     rv = _fpl_review(d)
     els = d["names"]
     gws = sorted(rv)
-    n = len(gws) or 1
     miss = {g: (r["best_pts"] - r["cap_pts"]) * (r["cm"] - 1) for g, r in rv.items()}
     cap_miss = sum(miss.values())
     right = sum(1 for g in gws if miss[g] <= 0)
     worst_c = max(gws, key=lambda g: miss[g]) if gws else None
     bench_all = me["bench_all"]
     lg_bench = sum(m["bench_all"] for m in d["mgrs"]) / len(d["mgrs"])
+    max_bench = max(m["bench_all"] for m in d["mgrs"]) or 1
     worst_b = max(gws, key=lambda g: rv[g]["bench"]) if gws else None
     tg = [rv[g]["tr_gain"] for g in gws if rv[g]["tr_gain"] is not None]
     hit_g = [g for g in gws if rv[g]["hits"]]
     paid = sum(1 for g in hit_g if (rv[g]["tr_gain"] or 0) >= rv[g]["hits"])
-    chip_bits = []
-    for g in gws:
-        r = rv[g]
-        if r["chip"] == "3xc":
-            chip_bits.append(f"TC GW{g} +{r['cap_pts']}")
-        elif r["chip"] == "bboost":
-            chip_bits.append(f"BB GW{g} +{r['bb_bench']}")
-        elif r["chip"] in ("freehit", "wildcard") and r["avg"]:
-            chip_bits.append(f"{_FPL_CHIP.get(r['chip'])} GW{g} {r['pts'] - r['avg']:+d} v avg")
-    left = [nm for nm, ev in me["chip_state"] if not ev]
     lead = order[0]
     my_pos = next(i for i, m in enumerate(order, 1) if m["id"] == FPL_ME)
     above = order[my_pos - 2] if my_pos > 1 else None
@@ -19185,40 +19311,65 @@ def _fpl_coach_tiles(d, me, order, val, rem_gw):
                     _coach_save(c)
     except Exception as e:  # noqa: BLE001
         _log_plain(f"FPL coach preview: {e}")
-    tiles = []
+    E = H.escape
+    out = []
     if nxt_s:
         dl = parse_time(nxt_s["deadline"]).astimezone(UK).strftime("%a %H:%M")
-        mv = (" · ".join(f"{els.get(m['out'], '?')} → {els.get(m['in'], '?')}" for m in nxt_s["moves"]) if nxt_s["moves"] else "Roll the transfer")
-        tiles.append((f"NEXT · GW{nxt_s['gw']} DEADLINE {dl.upper()}", mv,
-                      f"captain {els.get(nxt_s['cap'], '?')} · {_FPL_CHIP_FULL.get(nxt_s['chip'], 'no chip') if nxt_s['chip'] else 'no chip'} · "
-                      f"full picks + @ 24h before"))
-    tiles.append(("YOU v MY PICKS", (f"You {vs[0]} · picks {vs[1]}" if vs else "Starts this gameweek"),
-                  (f"over {vs[2]} GW{'s' if vs[2] != 1 else ''} · you won {vs[3]}, picks won {vs[4]}" if vs else
-                   "I score what you lock in against my picks every GW")))
+        if nxt_s["moves"]:
+            mv = "".join(f"<div class='mv2'><span class='o'>{E(els.get(m['out'], '?'))}</span><span class='a'>→</span>"
+                         f"<span class='i'>{E(els.get(m['in'], '?'))}</span>{'<span class=a>−4</span>' if m['hit'] else ''}</div>"
+                         for m in nxt_s["moves"][:2])
+        else:
+            mv = "<div class='mv2'><span class='i'>Roll the transfer</span></div>"
+        chip = _FPL_CHIP_FULL.get(nxt_s["chip"], "") if nxt_s["chip"] else "no chip"
+        out.append(_fpl_tile("🗓️", f"GW{nxt_s['gw']} · DEADLINE {dl.upper()}", "", f"captain <b>{E(els.get(nxt_s['cap'], '?'))}</b> · {E(chip)} · "
+                             f"proj <b>{nxt_s['xp']:.0f}</b> · full picks + ＠ 24h before", "b", mv))
+    if vs:
+        tone = "g" if vs[0] >= vs[1] else "r"
+        out.append(_fpl_tile("🤖", "YOU v MY PICKS", f"<em>{vs[0]}</em><small>v</small> <em>{vs[1]}</em>",
+                             f"over {vs[2]} GW{'s' if vs[2] != 1 else ''} · you won <b>{vs[3]}</b>, picks won <b>{vs[4]}</b>", tone))
+    else:
+        out.append(_fpl_tile("🤖", "YOU v MY PICKS", "<em>Starts GW" + str(nxt_s["gw"] if nxt_s else d["gw"] + 1) + "</em>",
+                             "what you lock in v my picks, scored every GW", "b"))
     if gws:
         r = rv[worst_c]
-        tiles.append(("CAPTAINCY", f"−{cap_miss} pts vs best in your XI",
-                      f"right pick {right}/{len(gws)} GWs · worst GW{worst_c}: {els.get(r['cap'], '?')} {r['cap_pts']} v {els.get(r['best'], '?')} {r['best_pts']}"))
-        tiles.append(("BENCH", f"{bench_all} pts on the bench",
-                      f"league avg {lg_bench:.0f} · worst GW{worst_b}: {rv[worst_b]['bench']} · start the higher-xP player"))
-        tiles.append(("TRANSFERS & HITS", f"{sum(tg):+d} pts in their first GW",
-                      f"{sum(r['n_tr'] for g, r in rv.items() if r['tr_gain'] is not None)} moves (excl. WC/FH) · hits −{me['hits_all']}: "
-                      f"{paid}/{len(hit_g)} paid back that week"))
-        tiles.append(("CHIPS REVIEW", " · ".join(chip_bits[:2]) or "none played",
-                      (" · ".join(chip_bits[2:]) + " · " if chip_bits[2:] else "")
-                      + ("left: " + ", ".join(_FPL_CHIP.get(x, x) for x in left) if left else "new set GW20: save for doubles/blanks")))
-        leaks = sorted([("captaincy", cap_miss), ("bench", bench_all - lg_bench if bench_all > lg_bench else 0),
-                        ("hits", me["hits_all"])], key=lambda x: -x[1])
-        tiles.append(("BIGGEST LEAK", f"{leaks[0][0].capitalize()} −{leaks[0][1]:.0f}",
-                      f"then {leaks[1][0]} −{leaks[1][1]:.0f}, {leaks[2][0]} −{leaks[2][1]:.0f}"
-                      + (" (bench = above league avg)" if "bench" in (leaks[0][0], leaks[1][0]) else "")))
+        out.append(_fpl_tile("🎖️", "CAPTAINCY", f"<em>−{cap_miss}</em><small>pts missed</small>",
+                             f"worst GW{worst_c}: {E(els.get(r['cap'], '?'))} <b>{r['cap_pts']}</b> v {E(els.get(r['best'], '?'))} <b>{r['best_pts']}</b>",
+                             "r" if cap_miss > 20 else "y",
+                             _fpl_meter(right / len(gws)) + f"<div class='sb'>right captain <b>{right}/{len(gws)}</b> GWs</div>"))
+        out.append(_fpl_tile("🪑", "BENCH", f"<em>{bench_all}</em><small>pts wasted</small>",
+                             f"league avg <b>{lg_bench:.0f}</b> · worst GW{worst_b}: <b>{rv[worst_b]['bench']}</b>",
+                             "r" if bench_all > lg_bench else "g", _fpl_meter(bench_all / max_bench, lg_bench / max_bench)))
+        gain = sum(tg)
+        out.append(_fpl_tile("🔁", "TRANSFERS &amp; HITS", f"<em>{gain:+d}</em><small>pts first GW</small>",
+                             f"hits <b>−{me['hits_all']}</b> · <b>{paid}/{len(hit_g)}</b> paid back that week",
+                             "g" if gain - me["hits_all"] > 0 else "r"))
+        badges = []
+        for g in gws:
+            rr = rv[g]
+            if rr["chip"] == "3xc":
+                v = rr["cap_pts"]
+            elif rr["chip"] == "bboost":
+                v = rr["bb_bench"]
+            elif rr["chip"] in ("freehit", "wildcard") and rr["avg"]:
+                v = rr["pts"] - rr["avg"]
+            else:
+                continue
+            badges.append(f"<span class='{'p' if v >= 0 else 'm'}'>{_FPL_CHIP.get(rr['chip'])} GW{g} {v:+d}</span>")
+        left = [x for x, ev in me["chip_state"] if not ev]
+        out.append(_fpl_tile("🃏", "CHIPS REVIEW", "", ("left: " + ", ".join(_FPL_CHIP.get(x, x) for x in left)) if left else
+                             "new set GW20: save for doubles", "y", f"<div class='cbg'>{''.join(badges) or '<span class=u>none played</span>'}</div>"))
+        leaks = sorted([("Captaincy", cap_miss), ("Bench", max(0, bench_all - lg_bench)), ("Hits", me["hits_all"])], key=lambda x: -x[1])
+        mx = max(leaks[0][1], 1)
+        bars = "".join(f"<div class='lk'><span>{a}</span><div class='b'><i style='width:{max(v / mx * 100, 3):.0f}%'></i></div>"
+                       f"<span>−{v:.0f}</span></div>" for a, v in leaks)
+        out.append(_fpl_tile("🕳️", "WHERE POINTS LEAK", "", "bench = above league average", "r", bars))
     if above:
         gap = val(above) - val(me)
-        tiles.append(("THE CHASE", f"+{gap / max(rem_gw, 1):.1f}/GW to pass {_fpl_short(above['name'])}",
-                      f"{gap:.0f} pts · top needs +{(val(lead) - val(me)) / max(rem_gw, 1):.1f}/GW · last 5: you {f5(me):.0f}, "
-                      f"{_fpl_short(lead['name'])} {f5(lead):.0f}"))
-    return "".join(f"<div class='ft'><div class='c'>{H.escape(a)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
-                   for a, b, x in tiles[:8])
+        out.append(_fpl_tile("🏁", "THE CHASE", f"<em>+{gap / max(rem_gw, 1):.1f}</em><small>/GW to pass {E(_fpl_short(above['name']))}</small>",
+                             f"{gap:.0f} pts back · top needs <b>+{(val(lead) - val(me)) / max(rem_gw, 1):.1f}</b>/GW · last 5: you <b>{f5(me):.0f}</b>, "
+                             f"{E(_fpl_short(lead['name']))} <b>{f5(lead):.0f}</b>", "y"))
+    return "".join(out[:8])
 
 
 _fpl_loop_pre_coach = _fpl_loop
@@ -19235,6 +19386,116 @@ def _fpl_loop():
         except Exception as e:  # noqa: BLE001
             _log_plain(f"FPL coach: {e}")
         time.sleep(300)
+
+
+
+# ============================ 🔏 R21 hidden signature (Rick, 7 Dec 2026: "sign all cards") ============================
+# Every image the bot posts or edits into Discord is signed, because every upload goes through _post_body:
+#   * PNG / JPEG / WEBP: Rick's r21core.r21_sign_bytes (faint "Rickth21"/"R21" marks + lion-shield logo, the invisible
+#     pattern that survives resizing, copyright metadata).
+#   * animated GIFs: re-encoding frames would bring back the flicker, so the marks go into the card's HTML before it is
+#     animated (same spots on every frame) and a copyright comment is added to the GIF without touching its frames.
+# r21core.py + logo_mask.b64 live on the server in R21_DIR (/opt/r21), NOT in this public repo, so the pattern key stays
+# private; if they're missing the bot simply posts unsigned. R21_SIGN=no in /etc/sports-bot.env is the off switch.
+# New ways of posting images must go through _post_body so they stay covered.
+R21_DIR = os.environ.get("R21_DIR", "/opt/r21")
+_R21 = {}
+
+
+def _r21_on():
+    return os.environ.get("R21_SIGN", "yes").strip().lower() not in ("no", "0", "off", "false")
+
+
+def _r21_core():
+    if "m" not in _R21:
+        m = None
+        try:
+            import importlib.util
+            for dd in (R21_DIR, os.path.expanduser("~/.claude/r21")):
+                p = os.path.join(dd, "r21core.py")
+                if os.path.exists(p):
+                    spec = importlib.util.spec_from_file_location("r21core", p)
+                    m = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(m)
+                    break
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"R21: core not loaded ({e})")
+            m = None
+        _R21["m"] = m
+        if m is None:
+            _log_plain("R21: no r21core found, images post unsigned")
+    return _R21["m"]
+
+
+def _r21_html_marks(html_text):
+    """3-6 faint marks inside the card (random spots, mixed Rickth21 / R21, some at odd angles), for animated cards."""
+    if not _r21_on() or "class='r21m'" in html_text:
+        return html_text
+    anchor = "<div class='bg'></div>"
+    i = html_text.find(anchor)
+    if i < 0:
+        return html_text
+    import random as _rnd
+    rng = _rnd.Random(os.urandom(8))
+    spans, used = [], []
+    for _ in range(rng.randint(3, 6)):
+        for _try in range(40):
+            x, y = rng.uniform(4, 86), rng.uniform(5, 92)
+            if all(abs(x - a) > 15 or abs(y - b) > 14 for a, b in used):
+                break
+        used.append((x, y))
+        rot = rng.choice([0, rng.uniform(-38, 38), rng.uniform(-38, 38)])
+        spans.append(f"<span style='position:absolute;left:{x:.1f}%;top:{y:.1f}%;transform:rotate({rot:.0f}deg);"
+                     f"opacity:{rng.uniform(.045, .075):.3f};color:{rng.choice(['#ffffff', '#c9d1e3', '#8f98ab'])};"
+                     f"font:700 {rng.uniform(11, 15):.0f}px Inter,Arial,sans-serif;letter-spacing:.4px;white-space:nowrap;"
+                     f"text-transform:none'>{rng.choice(['Rickth21', 'R21', 'Rickth21'])}</span>")
+    div = (f"<div class='r21m' aria-hidden='true' style='position:absolute;inset:0;pointer-events:none;z-index:60;"
+           f"overflow:hidden'>{''.join(spans)}</div>")
+    j = i + len(anchor)
+    return html_text[:j] + div + html_text[j:]
+
+
+def _r21_gif_comment(data):
+    """Add a '© Rickth21 (R21)' comment block to a GIF without re-encoding it."""
+    if b"Rickth21" in data[:4096] or data[:6] not in (b"GIF87a", b"GIF89a") or len(data) < 13:
+        return data
+    packed = data[10]
+    at = 13 + (3 * (2 ** ((packed & 7) + 1)) if packed & 0x80 else 0)
+    txt = "© Rickth21 (R21)".encode("utf-8")
+    block = b"\x21\xfe" + bytes([len(txt)]) + txt + b"\x00"
+    return b"GIF89a" + data[6:at] + block + data[at:]
+
+
+def _r21_sign_file(name, data):
+    try:
+        if not data:
+            return data
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return _r21_gif_comment(data)
+        core = _r21_core()
+        if core is None:
+            return data
+        out = core.r21_sign_bytes(data)
+        return out or data
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"R21: signing {name} failed ({e}), posted unsigned")
+        return data
+
+
+_post_body_pre_r21 = _post_body
+
+
+def _post_body(payload, files):
+    if files and _r21_on():
+        files = {n: _r21_sign_file(n, d) for n, d in files.items()}
+    return _post_body_pre_r21(payload, files)
+
+
+_render_anim_pre_r21 = render_anim
+
+
+def render_anim(html_text, width=None):
+    return _render_anim_pre_r21(_r21_html_marks(html_text), width)
 
 
 if __name__ == "__main__":
