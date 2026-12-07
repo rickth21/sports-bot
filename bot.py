@@ -18233,55 +18233,53 @@ def fpl_odds(d, sims=FPL_SIMS):
 
 
 FPL_CSS = """
-body,.card{width:720px!important}
-.fp-top{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:15px;letter-spacing:1.4px;font-weight:800;color:#c9d1e3}
-.fp-top .pill{border:1.5px solid rgba(255,255,255,.6);border-radius:9px;padding:4px 10px;color:#fff;white-space:nowrap;font-size:14px}
+body,.card{width:1180px!important}
+.fp-top{display:flex;justify-content:space-between;align-items:center;font-size:20px;letter-spacing:2px;font-weight:800;color:#c9d1e3}
+.fp-top .pill{border:1.5px solid rgba(255,255,255,.6);border-radius:10px;padding:5px 14px;color:#fff;white-space:nowrap}
 .fp-top .pill.lv{border-color:#ff6b6b;color:#ffb3b3}
-.fp-hl{margin-top:10px;padding:12px 16px;border-radius:14px;background:rgba(255,255,255,.07);border-left:5px solid #00ff87}
-.fp-hl b{display:block;font-size:30px;font-weight:900;line-height:1.1}.fp-hl div{font-size:18px;color:#d6dbe6;margin-top:6px;line-height:1.35}
+.fp-hl{margin-top:12px;padding:12px 18px;border-radius:14px;background:rgba(0,255,135,.08);border-left:5px solid #00ff87}
+.fp-hl b{font-size:30px;font-weight:900}.fp-hl div{font-size:20px;color:#cfd5e1;margin-top:4px}
+.fp-hl div b{font-size:20px}
 .fp-live{margin-top:10px;padding:8px 14px;border-radius:12px;background:rgba(255,77,77,.12);border:1px solid rgba(255,107,107,.45);
- font-size:15.5px;line-height:1.35;color:#e6e9f0}.fp-live b{color:#ff8a8a}
-.fp-t{margin-top:10px;background:rgba(255,255,255,.05);border-radius:14px;padding:4px 12px}
-.fq{padding:10px 4px;border-radius:10px}.fq+.fq{border-top:1px solid rgba(255,255,255,.07)}
-.fq.me{background:linear-gradient(90deg,rgba(0,255,135,.15),rgba(0,255,135,0) 75%)}
-.fq .l1{display:grid;grid-template-columns:34px 38px minmax(0,1fr) auto;align-items:baseline;gap:6px}
-.fq .k{font-size:24px;font-weight:900;color:#9aa3b5}.fq .mv{font-size:15px;font-weight:900}
-.mv.u{color:#00ff87}.mv.d{color:#ff6b8b}.mv.z{color:#5d6679}
-.fq .nm{font-size:25px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fq .tt{font-size:28px;font-weight:900;font-variant-numeric:tabular-nums;text-align:right}
-.fq .tt small{font-size:15px;color:#9aa3b5;font-weight:800;margin-left:6px}
-.fq .l2{display:grid;grid-template-columns:78px minmax(0,1fr) auto;gap:6px;align-items:center;margin-top:2px;font-size:16px;color:#aab3c5}
-.fq .tm{grid-column:2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fq .gw{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.fq .gw b{color:#fff;font-size:18px}
-.fq .l3{display:grid;grid-template-columns:72px 150px 1fr;gap:10px;align-items:center;margin-top:6px}
-.fq .l3 .sp{}
-.fq .ol{font-size:17px;font-weight:900;white-space:nowrap}.fq .ol.w{color:#ffd166}.fq .ol.l{color:#ff8fa3}.fq .ol.n{color:#7d879b}
-.fq .fptr{height:12px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden}
-.fq .fpfl{height:12px;border-radius:999px;min-width:6px}
-.fq .fpfl.w{background:linear-gradient(90deg,#e8b13c,#ffe08a)}.fq .fpfl.l{background:linear-gradient(90deg,#c2185b,#ff6b8b)}.fq .fpfl.n{background:#5d6679}
-.fp-n{font-size:13.5px;color:#9aa3b5;margin-top:10px;line-height:1.35}
-.fq .nm,.fz .nm b,.fz .nm small,.fq .tm,.ft b,.ft div{text-transform:none!important;letter-spacing:0!important}
-.fs-h{font-size:14px;letter-spacing:1.4px;color:#9aa3b5;font-weight:800;margin:14px 2px 6px}
-.fs{background:rgba(255,255,255,.05);border-radius:14px;padding:4px 12px}
-.fz{display:grid;grid-template-columns:minmax(0,1fr) 92px 62px 58px 150px;gap:8px;align-items:center;padding:9px 2px;font-size:17px;
- font-variant-numeric:tabular-nums}
-.fz+.fz{border-top:1px solid rgba(255,255,255,.07)}
-.fz.h{font-size:12.5px;letter-spacing:1.2px;color:#9aa3b5;font-weight:800;padding:8px 2px 4px}
-.fz.me{background:linear-gradient(90deg,rgba(0,255,135,.15),rgba(0,255,135,0) 75%);border-radius:8px}
-.fz .nm b{display:block;font-size:19px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fz .nm small{display:block;font-size:13.5px;color:#9aa3b5;white-space:nowrap}
-.fz .v b{font-weight:900}.fz .v small{display:block;font-size:13px;color:#9aa3b5}
-.fz .c{text-align:center}.fz .c small{display:block;font-size:12.5px;color:#9aa3b5}
-.ch{display:flex;gap:4px;justify-content:flex-end}
-.ch span{font-size:12.5px;font-weight:900;border-radius:6px;padding:3px 5px;min-width:30px;text-align:center}
+ font-size:16px;color:#e6e9f0}.fp-live b{color:#ff8a8a}
+.fp-h{font-size:15px;letter-spacing:1.6px;color:#9aa3b5;font-weight:800;margin:14px 2px 6px}
+.fp-j{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:12px}
+.fp-ch{background:rgba(255,255,255,.05);border-radius:14px;padding:10px 12px}
+.fp-ch svg{display:block}
+.fp-mt{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start}
+.fp-mt .ft{min-height:0;padding:8px 12px}
+.fp-mt .ft b{font-size:20px}.fp-mt .ft div{font-size:14.5px}
+.fp-t{background:rgba(255,255,255,.05);border-radius:14px;padding:8px 12px}
+.fr{display:grid;grid-template-columns:30px 34px minmax(0,1fr) 52px 86px 96px 70px 34px 146px 218px;gap:9px;align-items:center;height:62px;
+ font-size:22px;font-variant-numeric:tabular-nums;border-radius:10px;padding:0 6px}
+.fr.h{height:30px;font-size:13px;letter-spacing:1.2px;color:#9aa3b5;font-weight:800}
+.fr+.fr:not(.h){border-top:1px solid rgba(255,255,255,.06)}
+.fr .k{color:#9aa3b5;font-weight:900}.fr .mv{font-size:16px;font-weight:900}.mv.u{color:#00ff87}.mv.d{color:#ff6b8b}.mv.z{color:#5d6679}
+.fr .m b{display:block;font-size:21px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr .m small{display:block;font-size:14.5px;color:#aab3c5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.fr .g{font-weight:800;color:#e6e9f0}.fr .tt{font-weight:900;line-height:1.05}.fr .tt small,.fr .v small,.fr .c small{display:block;font-size:13px;color:#9aa3b5;font-weight:700}
+.fr .v{font-weight:900;font-size:19px;line-height:1.1}.fr .c{text-align:center;font-weight:900;font-size:19px;line-height:1.1}
+.fr.me{background:linear-gradient(90deg,rgba(0,255,135,.16),rgba(0,255,135,0) 70%)}
+.ch{display:flex;gap:4px}
+.ch span{font-size:12px;font-weight:900;border-radius:6px;padding:3px 4px;min-width:30px;text-align:center}
 .ch .ok{background:#00ff87;color:#062b18}.ch .us{background:rgba(255,255,255,.07);color:#6f788c;text-decoration:line-through}
 .ch .on{background:#ffd166;color:#1b1305}
-.fp-f{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
-.ft{background:rgba(255,255,255,.06);border-radius:12px;padding:9px 12px}
-.ft .c{font-size:12.5px;letter-spacing:1.2px;color:#9aa3b5;font-weight:800}
-.ft b{display:block;font-size:19px;font-weight:900;margin-top:3px;line-height:1.2}
-.ft div{font-size:14.5px;color:#cfd5e1;margin-top:2px;line-height:1.3}
+.ob span{display:block;font-size:16px;font-weight:900;white-space:nowrap}.ob.w span{color:#ffd166}.ob.l span{color:#ff8fa3}.ob.n span{color:#7d879b}
+.ob .fptr{height:10px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;margin-top:4px}
+.ob .fpfl{height:10px;border-radius:999px;min-width:6px}
+.ob.w .fpfl{background:linear-gradient(90deg,#e8b13c,#ffe08a)}.ob.l .fpfl{background:linear-gradient(90deg,#c2185b,#ff6b8b)}.ob.n .fpfl{background:#5d6679}
+.fp-f{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.ft{background:rgba(255,255,255,.06);border-radius:12px;padding:10px 14px;min-height:86px}
+.ft .c{font-size:13px;letter-spacing:1.3px;color:#9aa3b5;font-weight:800}
+.ft b{display:block;font-size:21px;font-weight:900;margin-top:3px;line-height:1.2}
+.ft div{font-size:15.5px;color:#cfd5e1;margin-top:2px;line-height:1.3}
+.fp-n{font-size:14.5px;color:#9aa3b5;margin-top:10px;line-height:1.35}
+.fr .m b,.fr .m small,.ft b,.ft div,.fp-hl b,.fp-hl div{text-transform:none!important;letter-spacing:0!important}
 """
+
+_FPL_CHIP = {"wildcard": "WC", "freehit": "FH", "bboost": "BB", "3xc": "TC"}
+_FPL_CHIP_FULL = {"wildcard": "Wildcard", "freehit": "Free Hit", "bboost": "Bench Boost", "3xc": "Triple Captain",
+                  "manager": "Assistant Manager"}
 
 
 def _fpl_short(n):
@@ -18289,158 +18287,267 @@ def _fpl_short(n):
     return p[0] if p else n
 
 
+def _fpl_m(v):
+    """FPL money (tenths of £m) as £x.xm. NB entry_history 'value' already INCLUDES the bank."""
+    return f"£{v / 10:.1f}m"
+
+
+def _fpl_journey(d):
+    """Rick's season, gameweek by gameweek: league position, points, overall rank."""
+    ms = d["mgrs"]
+    me = next(m for m in ms if m["id"] == FPL_ME)
+    gws = list(range(1, d["gw"] + 1))
+    tot = {}
+    for m in ms:
+        for h in m["hist"]:
+            tot[(m["id"], int(h["event"]))] = int(h["total_points"])
+        tot[(m["id"], d["gw"])] = m["total"]
+    out = []
+    for g in gws:
+        present = [(m["id"], tot[(m["id"], g)]) for m in ms if (m["id"], g) in tot]
+        if (FPL_ME, g) not in tot:
+            continue
+        mine = tot[(FPL_ME, g)]
+        pos = 1 + sum(1 for _, t in present if t > mine)
+        h = next((x for x in me["hist"] if int(x["event"]) == g), None)
+        pts = (int(h["points"]) - int(h.get("event_transfers_cost") or 0)) if h else me["gw"]
+        orank = int(h["overall_rank"]) if h and h.get("overall_rank") else me["overall"]
+        lg_pts = []
+        for m in ms:
+            hh = next((x for x in m["hist"] if int(x["event"]) == g), None)
+            lg_pts.append((int(hh["points"]) - int(hh.get("event_transfers_cost") or 0)) if hh else (m["gw"] if g == d["gw"] else None))
+        lg_pts = [p for p in lg_pts if p is not None]
+        out.append({"gw": g, "pos": pos, "n": len(present), "pts": pts, "orank": orank,
+                    "lg_avg": sum(lg_pts) / max(1, len(lg_pts)), "lg_top": max(lg_pts) if lg_pts else 0})
+    return me, out
+
+
+def _fpl_chart(j, n_mgr):
+    """SVG: league position line (top = 1st) over GW points bars vs the league average."""
+    W, Hh = 740, 560
+    L, R, T = 34, 12, 16
+    top_h = 270
+    bar_t, bar_h = T + top_h + 56, 170
+    n = max(1, len(j))
+    step = (W - L - R) / n
+    x = lambda i: L + step * (i + .5)
+    y = lambda p: T + (p - 1) / max(1, n_mgr - 1) * top_h
+    mx = max([r["pts"] for r in j] + [r["lg_top"] for r in j] + [1])
+    s = [f"<svg width='{W}' height='{Hh}' viewBox='0 0 {W} {Hh}' xmlns='http://www.w3.org/2000/svg' "
+         "font-family='Inter,Arial,sans-serif'>"]
+    for p in range(1, n_mgr + 1):
+        yy = y(p)
+        s.append(f"<line x1='{L}' x2='{W - R}' y1='{yy:.1f}' y2='{yy:.1f}' stroke='rgba(255,255,255,{.10 if p in (1, n_mgr) else .04})'/>")
+        if p in (1, n_mgr) or p % 3 == 0:
+            s.append(f"<text x='{L - 8}' y='{yy + 4:.1f}' fill='#7d879b' font-size='12' font-weight='800' text-anchor='end'>{p}</text>")
+    pts = " ".join(f"{x(i):.1f},{y(r['pos']):.1f}" for i, r in enumerate(j))
+    s.append(f"<polyline points='{pts}' fill='none' stroke='#00ff87' stroke-width='3.5' stroke-linejoin='round'/>")
+    for i, r in enumerate(j):
+        last = i == len(j) - 1
+        s.append(f"<circle cx='{x(i):.1f}' cy='{y(r['pos']):.1f}' r='{11 if last else 9}' fill='{'#00ff87' if last else '#0f2a22'}' "
+                 f"stroke='#00ff87' stroke-width='2'/>")
+        s.append(f"<text x='{x(i):.1f}' y='{y(r['pos']) + 4.5:.1f}' fill='{'#062b18' if last else '#e9fff4'}' font-size='12.5' "
+                 f"font-weight='900' text-anchor='middle'>{r['pos']}</text>")
+    s.append(f"<text x='{L}' y='{T + top_h + 34}' fill='#9aa3b5' font-size='12' font-weight='800' letter-spacing='1.2'>"
+             "GW POINTS (AFTER HITS) · WHITE TICK = LEAGUE AVERAGE</text>")
+    bw = min(30, step * .62)
+    for i, r in enumerate(j):
+        bh = bar_h * r["pts"] / mx
+        good = r["pts"] >= r["lg_avg"]
+        s.append(f"<rect x='{x(i) - bw / 2:.1f}' y='{bar_t + bar_h - bh:.1f}' width='{bw:.1f}' height='{bh:.1f}' rx='4' "
+                 f"fill='{'#00c86a' if good else '#c2185b'}' opacity='.9'/>")
+        ay = bar_t + bar_h - bar_h * r["lg_avg"] / mx
+        s.append(f"<line x1='{x(i) - bw / 2 - 3:.1f}' x2='{x(i) + bw / 2 + 3:.1f}' y1='{ay:.1f}' y2='{ay:.1f}' stroke='#fff' stroke-width='2.5'/>")
+        s.append(f"<text x='{x(i):.1f}' y='{min(bar_t + bar_h - bh, ay) - 7:.1f}' fill='#e6e9f0' font-size='13' font-weight='900' "
+                 f"text-anchor='middle'>{r['pts']}</text>")
+        s.append(f"<text x='{x(i):.1f}' y='{Hh - 2}' fill='#7d879b' font-size='11.5' font-weight='800' text-anchor='middle'>{r['gw']}</text>")
+    s.append("</svg>")
+    return "".join(s)
+
+
 def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
-    """Card 1 (phone-sized): headline, live table, one odds bar per manager."""
+    """One card, the original 1180px landscape layout, built around Rick (FPL_ME): his headline, his season
+    journey (league position, GW points, overall rank), his numbers, then the full league table with every
+    manager's squad value, transfers, free transfers and chips, then the league's talking points."""
     import html as H
+    from collections import Counter
     ms = d["mgrs"]
     live_now = not d["gw_over"]
-    key = (lambda m: -m["proj"]) if live_now else (lambda m: -m["total"])
-    order = sorted(ms, key=key)
+    val = (lambda m: m["proj"]) if live_now else (lambda m: m["total"])
+    order = sorted(ms, key=lambda m: -val(m))
     prev_rank = {m["id"]: i for i, m in enumerate(sorted(ms, key=lambda m: -m["before"]), 1)}
     lead = order[0]
-    val = (lambda m: m["proj"]) if live_now else (lambda m: m["total"])
-    rows = []
+    me, j = _fpl_journey(d)
+    my_pos = next(i for i, m in enumerate(order, 1) if m["id"] == FPL_ME)
+    n = len(order)
+    p1, pl = odds[FPL_ME]
+
+    # ---- the table: original layout + squad £ / moves / FT / chips columns
+    rows = ["<div class='fr h'><span>#</span><span></span><span>MANAGER</span><span>GW</span><span>TOTAL</span>"
+            "<span>SQUAD £</span><span class='c' style='font-size:13px'>MOVES</span><span class='c' style='font-size:13px'>FT*</span>"
+            "<span>CHIPS LEFT</span><span>WIN / FINISH LAST</span></div>"]
     for i, m in enumerate(order, 1):
-        p1, pl = odds[m["id"]]
+        a1, al = odds[m["id"]]
         dv = prev_rank[m["id"]] - i
         mv = (f"<span class='mv u'>▲{dv}</span>" if dv > 0 else f"<span class='mv d'>▼{-dv}</span>" if dv < 0
               else "<span class='mv z'>–</span>")
-        if p1 >= pl and p1 >= 0.5:
-            cls, lab, w = "w", f"🏆 WIN {p1:.0f}%", p1
-        elif pl > p1 and pl >= 0.5:
-            cls, lab, w = "l", f"🥄 LAST {pl:.0f}%", pl
+        if a1 >= al and a1 >= 0.5:
+            cls, lab, w = "w", f"🏆 WIN {a1:.0f}%", a1
+        elif al > a1 and al >= 0.5:
+            cls, lab, w = "l", f"🥄 LAST {al:.0f}%", al
         else:
             cls, lab, w = "n", "SAFE MID-TABLE", 0
-        gap = "" if i == 1 else f"{val(lead) - val(m):.0f} behind · "
-        gwtxt = (f"GW <b>{m['gw']}</b> → proj <b>{m['proj_gw']:.0f}</b> · {m['to_play']} to play" if live_now and m["to_play"]
-                 else f"GW <b>{m['gw']}</b>")
-        tot = f"{m['proj']:.0f}<small>proj</small>" if live_now and m["to_play"] else f"{m['total']}"
-        rows.append(f"<div class='fq{' me' if m['id'] == FPL_ME else ''}'>"
-                    f"<div class='l1'><span class='k'>{i}</span>{mv}<span class='nm'>{H.escape(m['name'])}</span><span class='tt'>{tot}</span></div>"
-                    f"<div class='l2'><span></span><span class='tm'>{H.escape(m['team'])}</span><span class='gw'>{gap}{gwtxt}</span></div>"
-                    f"<div class='l3'><span></span><span class='ol {cls}'>{lab}</span>"
-                    f"<div class='fptr'><div class='fpfl {cls}' style='width:{max(w, 2):.1f}%'></div></div></div></div>")
-    fav = max(ms, key=lambda m: odds[m["id"]][0])
-    spoon = max(ms, key=lambda m: odds[m["id"]][1])
-    gap2 = val(order[0]) - val(order[1])
-    livebar = ("<div class='fp-live'><b>🔴 LIVE · AS IT STANDS</b> Gameweek points are live (captain, chips, auto-subs, hits) "
-               f"and the order counts FPL's own expected points for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} "
-               "still to play, so it moves as the games are played</div>") if live_now else ""
-    body = (f"<div class='fp-top'><span>⚽ {H.escape(d['league'].upper())} · GW{d['gw']} · {H.escape(stamp.upper())}</span>"
-            f"<span class='pill{' lv' if live_now else ''}'>{'🔴 LIVE' if live_now else 'GW' + str(d['gw']) + ' FINAL'}</span></div>"
-            f"<div class='fp-hl'><b>{H.escape(lead['name'])} {'is' if live_now else ''} {gap2:.0f} pt{'s' if round(gap2) != 1 else ''} clear</b>"
-            f"<div>🏆 Title favourite: <b style='display:inline;font-size:18px'>{H.escape(fav['name'])}</b> {odds[fav['id']][0]:.0f}%<br>"
-            f"🥄 Wooden-spoon favourite: <b style='display:inline;font-size:18px'>{H.escape(spoon['name'])}</b> {odds[spoon['id']][1]:.0f}%<br>"
-            f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one</div></div>{livebar}"
-            f"<div class='fp-t'>{''.join(rows)}</div>"
-            f"<div class='fp-n'>▲▼ = places moved this gameweek · odds: each manager's season form, simulated "
-            f"{FPL_SIMS:,} times over the rest of the season · the bar shows whichever is likelier: winning the league or "
-            f"finishing last</div>")
-    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS, width=720)
-
-
-def fpl_stats_html(d, odds, stamp):
-    """Card 2 (phone-sized): squads, transfers, chips, and the week's / season's talking points."""
-    import html as H
-    ms = d["mgrs"]
-    order = sorted(ms, key=lambda m: -(m["proj"] if not d["gw_over"] else m["total"]))
-    lab = {"wildcard": "WC", "freehit": "FH", "bboost": "BB", "3xc": "TC"}
-    rows = ["<div class='fz h'><span>MANAGER · OVERALL RANK</span><span>SQUAD £</span><span class='c'>MOVES</span>"
-            "<span class='c'>FT*</span><span style='text-align:right'>CHIPS LEFT</span></div>"]
-    for m in order:
         chips = "".join(
-            f"<span class='{'on' if ev == d['gw'] else 'us' if ev else 'ok'}'>{lab.get(n, n[:2].upper())}</span>"
-            for n, ev in sorted(m["chip_state"], key=lambda x: list(lab).index(x[0]) if x[0] in lab else 9))
-        orank = f"{m['overall']:,}" if m["overall"] else "–"
-        rows.append(f"<div class='fz{' me' if m['id'] == FPL_ME else ''}'><span class='nm'><b>{H.escape(m['name'])}</b>"
-                    f"<small>#{orank} overall</small></span>"
-                    f"<span class='v'><b>£{(m['value'] + m['bank']) / 10:.1f}m</b><small>incl. £{m['bank'] / 10:.1f}m bank</small></span>"
-                    f"<span class='c'><b>{m['transfers']}</b><small>{'-' + str(m['hits_all']) if m['hits_all'] else 'no hits'}</small></span>"
-                    f"<span class='c'><b>{m['ft']}</b></span><span class='ch'>{chips}</span></div>")
-    names = d["names"]
-    gws = sorted(ms, key=lambda m: -m["gw"])
+            f"<span class='{'on' if ev == d['gw'] else 'us' if ev else 'ok'}'>{_FPL_CHIP.get(nm, nm[:2].upper())}</span>"
+            for nm, ev in sorted(m["chip_state"], key=lambda x: list(_FPL_CHIP).index(x[0]) if x[0] in _FPL_CHIP else 9))
+        tot = f"{m['proj']:.0f}" if live_now and m["to_play"] else f"{m['total']}"
+        gap = "leader" if i == 1 else f"-{val(lead) - val(m):.0f}"
+        gwt = f"{m['gw']}" + (f"<small>{m['to_play']} to play</small>" if live_now and m["to_play"] else "")
+        orank = f"#{_fpl_k(m['overall'])}" if m["overall"] else ""
+        rows.append(f"<div class='fr{' me' if m['id'] == FPL_ME else ''}'><span class='k'>{i}</span>{mv}"
+                    f"<span class='m'><b>{H.escape(m['name'])}</b><small>{H.escape(m['team'])} · {orank}</small></span>"
+                    f"<span class='g'>{gwt}</span><span class='tt'>{tot}<small>{gap}</small></span>"
+                    f"<span class='v'>{_fpl_m(m['value'])}<small>{_fpl_m(m['bank'])} bank</small></span>"
+                    f"<span class='c'>{m['transfers']}<small>{'-' + str(m['hits_all']) if m['hits_all'] else 'no hits'}</small></span>"
+                    f"<span class='c'>{m['ft']}</span><span class='ch'>{chips}</span>"
+                    f"<div class='ob {cls}'><span>{lab}</span><div class='fptr'><div class='fpfl' style='width:{max(w, 2):.1f}%'></div></div></div></div>")
+
+    # ---- Rick's headline
+    above = order[my_pos - 2] if my_pos > 1 else None
+    below = order[my_pos] if my_pos < n else None
+    bits = []
+    if above:
+        bits.append(f"{val(above) - val(me):.0f} behind {H.escape(_fpl_short(above['name']))} in {my_pos - 1}{_ord(my_pos - 1)}")
+    if below:
+        bits.append(f"{val(me) - val(below):.0f} ahead of {H.escape(_fpl_short(below['name']))}")
+    if my_pos > 1:
+        bits.append(f"{val(lead) - val(me):.0f} off the top")
+    start = j[0]["pos"] if j else my_pos
+    best = min(j, key=lambda r: (r["pos"], -r["gw"])) if j else None
+    worst = max(j, key=lambda r: (r["pos"], r["gw"])) if j else None
+    my_pts = f"{me['proj']:.0f} proj" if live_now and me["to_play"] else str(me["total"])
+    head = (f"<div class='fp-hl'><b>{H.escape(me['name'])} · {my_pos}{_ord(my_pos)} of {n} · "
+            f"{my_pts} pts</b>"
+            f"<div>{' · '.join(bits)}<br>🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
+            f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one</div></div>")
+    livebar = ("<div class='fp-live'><b>🔴 LIVE · AS IT STANDS</b> GW points are live (captain, chips, auto-subs, hits); the order counts "
+               f"FPL's expected points for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} still to play</div>") if live_now else ""
+
+    # ---- Rick's numbers
+    lg_avg_season = {r["gw"]: r["lg_avg"] for r in j}
+    beat = sum(1 for r in j if r["pts"] >= lg_avg_season[r["gw"]])
+    bestgw = max(j, key=lambda r: r["pts"]) if j else None
+    worstgw = min(j, key=lambda r: r["pts"]) if j else None
+    oranks = [r for r in j if r["orank"]]
+    bor = min(oranks, key=lambda r: r["orank"]) if oranks else None
+    form5 = sum(me["weeks"][-5:]) / max(1, len(me["weeks"][-5:]))
+    lg5 = sum(sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:])) for m in ms) / len(ms)
+    used = " · ".join(f"{_FPL_CHIP.get(nm, nm)} GW{ev}" for nm, ev in sorted(me["chips_used"], key=lambda x: x[1])) or "none yet"
+    left = [nm for nm, ev in me["chip_state"] if not ev]
+    try:
+        he = parse_time(d["half_end"]).astimezone(UK).strftime("%a %-d %b") if d.get("half_end") and d["gw"] < 20 else None
+    except Exception:  # noqa: BLE001
+        he = None
+    nxt_half = "new set GW20" if d["gw"] < 20 else ""
+    mine = [
+        ("SQUAD VALUE", f"{_fpl_m(me['value'])}", f"incl. {_fpl_m(me['bank'])} in the bank · team {_fpl_m(me['value'] - me['bank'])}"),
+        ("TRANSFERS", f"{me['transfers']} · {me['ft']} FT next",
+         f"hits: -{me['hits_all']}" if me["hits_all"] else "no hits taken"),
+        ("CAPTAIN THIS GW", f"{me['cap']} · {me['cap_pts']} pts", f"GW{d['gw']}: {me['gw']} pts" + (f" · {me['to_play']} to play" if live_now and me["to_play"] else "")),
+        ("OVERALL RANK", f"#{me['overall']:,}" if me["overall"] else "–",
+         f"best #{bor['orank']:,} (GW{bor['gw']})" if bor else ""),
+        ("BEST / WORST GW", f"{bestgw['pts']} (GW{bestgw['gw']}) · {worstgw['pts']} (GW{worstgw['gw']})" if bestgw else "–",
+         f"beat the league average {beat} of {len(j)} GWs"),
+        ("FORM · LAST 5", f"{form5:.0f} pts/GW", f"league avg {lg5:.0f}/GW · bench: {me['bench']} this GW, {me['bench_all']} season"),
+        ("LEAGUE POSITION", f"{start}{_ord(start)} → {my_pos}{_ord(my_pos)}",
+         (f"high {best['pos']}{_ord(best['pos'])} (GW{best['gw']}) · low {worst['pos']}{_ord(worst['pos'])} (GW{worst['gw']})" if best else "")),
+        ("CHIPS", ("left: " + ", ".join(_FPL_CHIP.get(c, c) for c in left)) if left else "all 4 used",
+         f"used {used}" + (f" · {nxt_half}" if not left and nxt_half else (f" · expire {he}" if left and he else ""))),
+        ("BENCH POINTS", f"{me['bench']} this GW", f"{me['bench_all']} left on the bench this season"),
+    ]
+    mine_html = "".join(f"<div class='ft'><div class='c'>{H.escape(c)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
+                        for c, b, x in mine[:8])
+
+    # ---- the league's talking points (everything the earlier cards tracked)
+    gws_ = sorted(ms, key=lambda m: -m["gw"])
     best_cap = max(ms, key=lambda m: m["cap_pts"])
-    from collections import Counter
     capc = Counter(m["cap"] for m in ms).most_common(1)[0]
     bench = max(ms, key=lambda m: m["bench"])
     bench_all = max(ms, key=lambda m: m["bench_all"])
-    form5 = {m["id"]: (sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:]))) for m in ms}
-    hot = max(ms, key=lambda m: form5[m["id"]])
-    cold = min(ms, key=lambda m: form5[m["id"]])
+    f5 = {m["id"]: (sum(m["weeks"][-5:]) / max(1, len(m["weeks"][-5:]))) for m in ms}
+    hot = max(ms, key=lambda m: f5[m["id"]])
+    cold = min(ms, key=lambda m: f5[m["id"]])
     wins = {m["id"]: 0 for m in ms}
     for g in range(1, d["gw"] + (1 if d["gw_over"] else 0)):
         sc = {m["id"]: next((int(h["points"]) - int(h.get("event_transfers_cost") or 0) for h in m["hist"] if h["event"] == g),
                             m["gw"] if g == d["gw"] else None) for m in ms}
         sc = {k: v for k, v in sc.items() if v is not None}
         if sc:
-            top = max(sc.values())
+            tp = max(sc.values())
             for k, v in sc.items():
-                wins[k] += v == top
+                wins[k] += v == tp
     gwk = max(ms, key=lambda m: wins[m["id"]])
     sb = max(((m, w, k + 1) for m in ms for k, w in enumerate(m["weeks"])), key=lambda x: x[1])
-    rich = max(ms, key=lambda m: m["value"] + m["bank"])
-    poor = min(ms, key=lambda m: m["value"] + m["bank"])
+    rich = max(ms, key=lambda m: m["value"])
+    poor = min(ms, key=lambda m: m["value"])
     mover = max(ms, key=lambda m: m["transfers"])
     hitter = max(ms, key=lambda m: m["hits_all"])
     lg_avg = sum(m["gw"] for m in ms) / len(ms)
     chips_now = [m for m in ms if m["chip"]]
-    full = {"wildcard": "Wildcard", "freehit": "Free Hit", "bboost": "Bench Boost", "3xc": "Triple Captain"}
-    left_all = Counter(n for m in ms for n, ev in m["chip_state"] if not ev)
-    try:
-        he = parse_time(d["half_end"]).astimezone(UK).strftime("%a %-d %b %H:%M") if d.get("half_end") and d["gw"] < 20 else None
-    except Exception:  # noqa: BLE001
-        he = None
+    left_all = Counter(nm for m in ms for nm, ev in m["chip_state"] if not ev)
     tiles = [
-        (f"GW{d['gw']} TOP SCORER", f"{gws[0]['name']} · {gws[0]['gw']}", f"captain {gws[0]['lead']}"),
-        (f"GW{d['gw']} LOWEST", f"{gws[-1]['name']} · {gws[-1]['gw']}", f"captain {gws[-1]['lead']}"),
-        ("LEAGUE v EVERYONE", f"League avg {lg_avg:.0f} · FPL avg {d.get('avg') or '–'}",
-         f"top score in the game this GW: {d.get('top') or '–'}"),
+        (f"GW{d['gw']} TOP SCORER", f"{gws_[0]['name']} · {gws_[0]['gw']}", f"lowest: {_fpl_short(gws_[-1]['name'])} {gws_[-1]['gw']}"),
+        ("LEAGUE v EVERYONE", f"League avg {lg_avg:.0f} · FPL avg {d.get('avg') or '–'}", f"top score in the game: {d.get('top') or '–'}"),
         ("CAPTAINS", f"{capc[0]} × {capc[1]}", f"best: {best_cap['cap']} {best_cap['cap_pts']} pts ({_fpl_short(best_cap['name'])})"),
-        ("LEFT ON THE BENCH", f"{bench['name']} · {bench['bench']} this GW", f"season: {_fpl_short(bench_all['name'])} {bench_all['bench_all']} pts wasted"),
-        ("FORM · LAST 5 GWs", f"🔥 {hot['name']} {form5[hot['id']]:.0f}/GW", f"🧊 {cold['name']} {form5[cold['id']]:.0f}/GW"),
+        ("LEFT ON THE BENCH", f"{bench['name']} · {bench['bench']}", f"season: {_fpl_short(bench_all['name'])} {bench_all['bench_all']} pts"),
+        ("FORM · LAST 5 GWs", f"🔥 {hot['name']} {f5[hot['id']]:.0f}", f"🧊 {cold['name']} {f5[cold['id']]:.0f}/GW"),
         ("MOST GW WINS", f"{gwk['name']} · {wins[gwk['id']]}", f"season-best GW: {_fpl_short(sb[0]['name'])} {sb[1]} (GW{sb[2]})"),
-        ("SQUAD VALUE", f"💰 {rich['name']} £{(rich['value'] + rich['bank']) / 10:.1f}m",
-         f"lowest: {_fpl_short(poor['name'])} £{(poor['value'] + poor['bank']) / 10:.1f}m (incl. bank)"),
-        ("TRANSFERS", f"{mover['name']} · {mover['transfers']} made",
-         f"most hits: {_fpl_short(hitter['name'])} -{hitter['hits_all']}" if hitter["hits_all"] else "nobody has taken a hit"),
-        ("CHIPS", ", ".join(f"{_fpl_short(m['name'])}: {full.get(m['chip'], m['chip'])}" for m in chips_now) or "No chips this GW",
-         (f"still to play: {', '.join(f'{v} {full.get(k, k)}' for k, v in left_all.items())}"
-          + (f" · 1st-half chips expire {he}" if he else ""))),
+        ("SQUAD VALUE (INCL. BANK)", f"💰 {rich['name']} {_fpl_m(rich['value'])}", f"lowest: {_fpl_short(poor['name'])} {_fpl_m(poor['value'])}"),
+        ("TRANSFERS · CHIPS", f"{mover['name']} · {mover['transfers']} moves",
+         (f"most hits: {_fpl_short(hitter['name'])} -{hitter['hits_all']}" if hitter["hits_all"] else "nobody has taken a hit")
+         + " · " + (", ".join(f"{_fpl_short(m['name'])}: {_FPL_CHIP_FULL.get(m['chip'], m['chip'])}" for m in chips_now) or "no chips this GW")
+         + (f" · still to play: {', '.join(f'{v} {_FPL_CHIP.get(k, k)}' for k, v in left_all.items())}" if left_all else "")),
     ]
     tiles_html = "".join(f"<div class='ft'><div class='c'>{H.escape(c)}</div><b>{H.escape(b)}</b><div>{H.escape(x)}</div></div>"
                          for c, b, x in tiles)
-    body = (f"<div class='fp-top'><span>⚽ {H.escape(d['league'].upper())} · SQUADS, CHIPS &amp; TALKING POINTS</span>"
-            f"<span class='pill'>GW{d['gw']} · {H.escape(stamp.upper())}</span></div>"
-            f"<div class='fs-h'>EVERY MANAGER</div><div class='fs'>{''.join(rows)}</div>"
-            f"<div class='fs-h'>THIS WEEK &amp; THIS SEASON</div><div class='fp-f'>{tiles_html}</div>"
-            f"<div class='fp-n'>MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, "
-            f"worked out from each manager's transfers (FPL doesn't publish it) · chips: green = still to play, gold = playing "
-            f"now, struck through = used · squad £ = team value + money in the bank at the last deadline</div>")
-    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS, width=720)
+
+    body = (f"<div class='fp-top'><span>⚽ {H.escape(d['league'].upper())} · MY FPL · GAMEWEEK {d['gw']} · {H.escape(stamp.upper())}</span>"
+            f"<span class='pill{' lv' if live_now else ''}'>{'🔴 LIVE' if live_now else 'GW ' + str(d['gw']) + ' FINAL'}</span></div>"
+            f"{head}{livebar}"
+            f"<div class='fp-h'>MY SEASON · LEAGUE POSITION EACH GAMEWEEK</div>"
+            f"<div class='fp-j'><div class='fp-ch'>{_fpl_chart(j, n)}</div><div class='fp-mt'>{mine_html}</div></div>"
+            f"<div class='fp-h'>THE LEAGUE</div><div class='fp-t'>{''.join(rows)}</div>"
+            f"<div class='fp-h'>TALKING POINTS</div><div class='fp-f'>{tiles_html}</div>"
+            f"<div class='fp-n'>▲▼ = places moved this gameweek · SQUAD £ = FPL team value including money in the bank (bank underneath) · "
+            f"MOVES = transfers this season (hits underneath) · FT* = free transfers for the next deadline, worked out from transfers "
+            f"(FPL doesn't publish it) · chips: green = still to play, gold = playing now, struck = used · odds: each manager's form, "
+            f"simulated {FPL_SIMS:,} times over the rest of the season</div>")
+    return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_CSS, width=1180)
+
+
+def _fpl_k(v):
+    return f"{v / 1e6:.2f}M" if v >= 1e6 else f"{v / 1e3:.1f}k" if v >= 1e4 else f"{v:,}"
+
+
+def _fpl_pc(p):
+    return "<1%" if 0 < p < 0.5 else f"{p:.0f}%"
+
+
+def _ord(k):
+    return "th" if 10 <= k % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(k % 10, "th")
 
 
 def fpl_build(why, now=None):
+    # Rick: one post, one image, original 1180px layout, built around his own season
     d = fpl_data()
     odds, rem_gw, mu = fpl_odds(d)
     now = now or datetime.now(UK)
     stamp = now.strftime("%a %-d %b · %H:%M")
-    png1 = render_card(fpl_card_html(d, odds, rem_gw, mu, stamp, why))
-    png2 = render_card(fpl_stats_html(d, odds, stamp))
-    # Rick: "fpl should always only be 1 post": both cards stacked into one tall image, one message
-    import io
-    from PIL import Image
-    a_, b_ = Image.open(io.BytesIO(png1)).convert("RGB"), Image.open(io.BytesIO(png2)).convert("RGB")
-    if b_.width != a_.width:
-        b_ = b_.resize((a_.width, round(b_.height * a_.width / b_.width)), Image.LANCZOS)
-    both = Image.new("RGB", (a_.width, a_.height + b_.height), (12, 16, 28))
-    both.paste(a_, (0, 0))
-    both.paste(b_, (0, a_.height))
-    buf = io.BytesIO()
-    both.save(buf, "PNG", optimize=True)
+    png = render_card(fpl_card_html(d, odds, rem_gw, mu, stamp, why))
     live_now = not d["gw_over"]
-    content = (f"⚽ **{d['league']} · FPL race** · GW{d['gw']} · "
+    content = (f"⚽ **{d['league']} · my FPL** · GW{d['gw']} · "
                f"{'live, as it stands at ' + now.strftime('%H:%M') if live_now else why}")
-    return content, {"fpl_race.png": buf.getvalue()}
+    return content, {"fpl_race.png": png}
 
 
 def _fpl_send(method, url, content, files):
