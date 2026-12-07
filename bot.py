@@ -3493,22 +3493,45 @@ def playoff_race_html(ctx, prev, title_date):
     except Exception as e:  # noqa: BLE001
         _log_plain(f"race status skipped: {e}")
         status = {}
-    def _standing(r):                     # real league standings: record, then points for (Sleeper's tiebreak)
+    # 7 Dec 2026 (Rick: "it's clearly not updated to include live projections as I'd have 1 more win"): while a
+    # regular-season week is on, records, order and status count this week's games as they're projected to finish
+    # (the side with the higher live win chance gets the W); the finished-weeks status is kept to flag what changed
+    proj_wk = bool(rec) and week < po_start and all(r in ol for pr in live.get("pairs") or [] for r in pr)
+    status_now = status
+    if proj_wk:
+        import copy as _cp
+        rec = _cp.deepcopy(rec)
+        for pr in live.get("pairs") or []:
+            if len(pr) != 2:
+                continue
+            a_, b_ = pr
+            wa_ = float(ol[a_].get("win") or 0)
+            for r_, won in ((a_, wa_ >= 50), (b_, wa_ < 50)):
+                x_ = rec.setdefault(r_, {"w": 0, "l": 0, "t": 0, "pf": 0.0})
+                x_["w" if won else "l"] += 1
+        try:
+            status = playoff_status(league_settings("nfl"), rec, week)
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"race projected status skipped: {e}")
+
+    def _standing(r):                     # league standings: record, then points for (Sleeper's tiebreak)
         x = rec.get(r) or {"w": 0, "l": 0, "t": 0, "pf": 0}
         return (-(x["w"] + 0.5 * x["t"]), -x["pf"])
     order = sorted(ol, key=_standing)
-    rows = ["<div class='rr2 h'><span>#</span><span>MANAGER</span><span>STATUS</span><span>W-L</span><span>PF</span><span>PA</span>"
+    rows = ["<div class='rr2 h'><span>#</span><span>MANAGER</span><span>STATUS</span>"
+            f"<span>{'W-L*' if proj_wk else 'W-L'}</span><span>PF</span><span>PA</span>"
             "<span>PLAYOFFS · SINCE YESTERDAY</span><span>TITLE CHANCE</span></div>"]
 
     def chip(r, po):
         s_ = (status.get(r) or {})
         k = s_.get("status")
+        pj_ = proj_wk and k != (status_now.get(r) or {}).get("status")    # only true if this week ends as projected
         if k == "bye":
-            return "<span class='chip bye'>🔒 BYE CLINCHED</span>"
+            return f"<span class='chip bye'>🔒 BYE {'IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
         if k == "in":
-            return "<span class='chip in'>🔒 CLINCHED</span>"
+            return f"<span class='chip in'>🔒 {'CLINCHES IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
         if k == "out":
-            return "<span class='chip out'>❌ ELIMINATED</span>"
+            return f"<span class='chip out'>❌ {'OUT IF IT HOLDS' if pj_ else 'ELIMINATED'}</span>"
         if k == "alive" and po < 0.5:
             return "<span class='chip mir'>NEEDS A MIRACLE</span>"
         if k == "alive" and s_.get("magic"):
@@ -3534,7 +3557,7 @@ def playoff_race_html(ctx, prev, title_date):
     body = (f"<div class='top'><div class='lg'><img src='{NFL_LOGO}'>{H.escape(league.upper())} · PLAYOFF RACE · "
             f"{H.escape(title_date.upper())}</div><div class='pill'>WEEK {week} IN PROGRESS</div></div>"
             f"<div class='rt'>{''.join(rows)}</div>"
-            f"<div class='race-note'>Current standings (record, then points for) · top {n_po} make the playoffs (dashed line) · playoffs start week {po_start} · "
+            f"<div class='race-note'>{'*W-L and order count this week as finishing as projected right now (live win chance) · ' if proj_wk else 'Current standings (record, then points for) · '}top {n_po} make the playoffs (dashed line) · playoffs start week {po_start} · "
             f"{left} regular-season week{'s' if left != 1 else ''} to go, including this one · "
             f"odds simulate the rest of this week and every week after, 4,000 times</div>"
             f"<div class='sec'>THIS WEEK'S MATCHUPS · WIN CHANCE RIGHT NOW</div>{compact_matchups_html(live, ol, live['pairs'])}")
