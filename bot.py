@@ -2303,7 +2303,8 @@ def week_outlook(sport, week, live, teams_left=None, cur_override=None, sims=400
         out[r] = {"win": 100 * c["win"] / sims, "po": 100 * c["po"] / sims, "title": 100 * c["title"] / sims,
                   "po_w": 100 * c["po_w"] / c["w"] if c["w"] else None,
                   "po_l": 100 * c["po_l"] / c["l"] if c["l"] else None,
-                  "cur": cur[r], "left": left[r], "rec": rec[r]}
+                  "cur": cur[r], "left": left[r], "rec": rec[r],
+                  "proj": cur[r] + ((exp_override or {}).get(r) or (mean[r] * frac[r], 0))[0]}
     return out
 
 
@@ -3498,6 +3499,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     # (the side with the higher live win chance gets the W); the finished-weeks status is kept to flag what changed
     proj_wk = bool(rec) and week < po_start and all(r in ol for pr in live.get("pairs") or [] for r in pr)
     status_now = status
+    rec0 = rec
     if proj_wk:
         import copy as _cp
         rec = _cp.deepcopy(rec)
@@ -3506,9 +3508,13 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
                 continue
             a_, b_ = pr
             wa_ = float(ol[a_].get("win") or 0)
-            for r_, won in ((a_, wa_ >= 50), (b_, wa_ < 50)):
+            for r_, o_, won in ((a_, b_, wa_ >= 50), (b_, a_, wa_ < 50)):
                 x_ = rec.setdefault(r_, {"w": 0, "l": 0, "t": 0, "pf": 0.0})
                 x_["w" if won else "l"] += 1
+                # Rick: "live PF are wrong too and PA, they should also be based on projections": this week's
+                # projected final (live points + what's still to come) goes into PF, the opponent's into PA
+                x_["pf"] = float(x_.get("pf") or 0) + float(ol[r_].get("proj") or ol[r_].get("cur") or 0)
+                x_["pa"] = float(x_.get("pa") or 0) + float(ol[o_].get("proj") or ol[o_].get("cur") or 0)
         try:
             status = playoff_status(league_settings(sport), rec, week)
         except Exception as e:  # noqa: BLE001
@@ -3534,8 +3540,38 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
         oth = [t for t in wins_ if t != r]
         return next((k for k in range(1, rem_ + 1) if sum(1 for t in oth if wins_[t] + rem_ >= wins_[r] + k) <= n_bye - 1), None)
 
-    def chip(r, po):
+    # 7 Dec 2026 (Rick: "the bottom 3 is about clinching 1st 2nd and 3rd pick into the draft"): worst record = pick 1.
+    # Pick k is clinched when at least k-1 teams can't catch up from below and no more than k-1 others can still end
+    # level or under (ties count against, so nothing is called early)
+    n_dp = 3 if sport == "nfl" else 0
+
+    def _pick_clinched(r, rc, rm):
+        w = {t: rc[t]["w"] + 0.5 * rc[t]["t"] for t in rc}
+        if r not in w:
+            return None
+        oth = [t for t in w if t != r]
+        for k in range(1, n_dp + 1):
+            if (sum(1 for t in oth if w[t] + rm < w[r]) >= k - 1
+                    and sum(1 for t in oth if w[t] <= w[r] + rm) <= k - 1):
+                return k
+        return None
+
+    def pick_chip(r, place):
+        if not n_dp:
+            return ""
+        k = _pick_clinched(r, rec, rem_)
+        if k:
+            k0 = _pick_clinched(r, rec0, rem_ + 1) if proj_wk else k
+            return f"<span class='chip dpk'>🎯 #{k} PICK {'CLINCHED' if k0 == k else 'IF IT HOLDS'}</span>"
+        if place > len(order) - n_dp:
+            return f"<span class='chip dpq'>🎯 #{len(order) - place + 1} PICK FOR NOW</span>"
+        return ""
+
+    def chip(r, po, place=0):
         c_ = _chip(r, po)
+        pc = pick_chip(r, place)
+        if pc:
+            return f"<span class='stc'>{c_.replace('ELIMINATED', 'OUT')}{pc}</span>"
         k_ = (status.get(r) or {}).get("status")
         bm = bye_magic(r) if k_ in ("in", "alive") and sport == "nfl" else None
         if bm:
@@ -3566,8 +3602,8 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
               else "<span class='mv z'>–</span>")
         kk = (status.get(r) or {}).get("status")
         rc = " clin" if kk in ("in", "bye") else (" elim" if kk == "out" else "")
-        rows.append(f"<div class='rr2{' cut' if i == n_po else ''}{' byl' if i == n_bye and sport == 'nfl' else ''}{rc}'><span class='k'>{i}</span>"
-                    f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}</span>{chip(r, po)}"
+        rows.append(f"<div class='rr2{' cut' if i == n_po else ''}{' byl' if i == n_bye and sport == 'nfl' else ''}{' dpl' if n_dp and i == len(order) - n_dp else ''}{rc}'><span class='k'>{i}</span>"
+                    f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}</span>{chip(r, po, i)}"
                     f"<span>{x['w']}-{x['l']}{'-' + str(x['t']) if x['t'] else ''}</span><span>{x['pf']:.0f}</span><span class='pa'>{x.get('pa', 0):.0f}</span>"
                     f"<span class='o'><span>{po:.0f}%</span><div class='rb'><div style='width:{max(po, 1.5):.1f}%;"
                     f"background:linear-gradient(90deg,#d97757,#f2a77f)'></div></div>{mv}</span>"
@@ -3575,10 +3611,11 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
                     f"background:linear-gradient(90deg,#e8b13c,#ffe08a)'></div></div></span></div>")
     left = max(0, po_start - week)
     # 7 Dec 2026 (Rick: "mention this is live during the gameweek based on current projections")
-    livebar = ("<div class='livebar'><b>🔴 LIVE DURING THE GAMEWEEK · AS IT STANDS</b> Records, order, status and odds "
+    livebar = ("<div class='livebar'><b>🔴 LIVE DURING THE GAMEWEEK · AS IT STANDS</b> Records, PF/PA, order, status and odds "
                "count this week's games as they're projected to finish right now (current projections), "
                "so they move as the games are played"
                + (f" · <b style='color:#ffd166;margin:0'>gold line</b> = top {_byes(n_po)}, first-round bye" if sport == "nfl" and _byes(n_po) else "")
+               + (" · <b style='color:#7cc4ff;margin:0'>blue line</b> = bottom 3, the top 3 draft picks" if sport == "nfl" else "")
                + "</div>") if proj_wk else ""
     body = (f"<div class='top'><div class='lg'><img src='{NBA_LOGO if sport == 'nba' else NFL_LOGO}'>{H.escape(league.upper())} · PLAYOFF RACE · "
             f"{H.escape(title_date.upper())}</div><div class='pill'>{'🔴 LIVE · ' if proj_wk else ''}WEEK {week} {'AS IT STANDS' if proj_wk else 'IN PROGRESS'}</div></div>"
@@ -9735,6 +9772,9 @@ RACE_BIG_CSS = """
 .rr2 .stc{display:flex;gap:6px;align-items:center;justify-self:start;white-space:nowrap}
 .rr2 .chip.byeq{background:transparent;color:#ffd166;box-shadow:inset 0 0 0 1.5px rgba(255,209,102,.75);font-size:14px!important;padding:3px 8px!important}
 .rr2.byl{box-shadow:inset 0 -2px 0 rgba(255,209,102,.7)}
+.rr2.dpl{box-shadow:inset 0 -2px 0 rgba(124,196,255,.7)}
+.rr2 .chip.dpk{background:linear-gradient(90deg,#2b7fff,#7cc4ff);color:#06142b;font-size:14px!important;padding:3px 8px!important}
+.rr2 .chip.dpq{background:transparent;color:#7cc4ff;box-shadow:inset 0 0 0 1.5px rgba(124,196,255,.75);font-size:14px!important;padding:3px 8px!important}
 .livebar{margin-top:10px;padding:8px 14px;border-radius:10px;background:rgba(255,77,77,.10);border:1px solid rgba(255,107,107,.45);
  font-size:17px;line-height:1.3;color:#e6e9f0}.livebar b{color:#ff8a8a;margin-right:8px;letter-spacing:.5px}
 .cmp .cm{align-items:center!important}
@@ -17908,6 +17948,8 @@ def _rf_race_build(lid, name, out):
     """Runs in its own process: build + render the race card for another league, write PNG + embed JSON."""
     CONFIG["nfl"]["sleeper_league_id"] = lid
     CONFIG["nfl"]["league_name"] = name
+    for c_ in (_HIST, _SCORING, _LEAGUE, _RPID, _PIDX, _LEAGUE_T, _REC_CACHE):   # nothing from another league
+        c_.clear()
     events = fetch("football/nfl/scoreboard").get("events", [])
     ctx = nfl_ctx({}, events)
     if not ctx:
