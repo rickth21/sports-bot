@@ -15470,7 +15470,10 @@ ALT_ORDER = {"nfl": ["espn", "thescore", "sleeper"], "nba": ["espn", "thescore",
 
 
 def _ord(n):
-    return {1: "1st", 2: "2nd", 3: "3rd", 4: "4th"}.get(int(n or 0), f"{n}th")
+    # 8 Dec 2026 (Rick: "the round pick isnt clear", the trade card said "2027 nd"): full ordinal, e.g. 2nd, 11th, 22nd.
+    # The FPL code's suffix-only helper is _ord_sfx now, so it no longer replaces this one.
+    k = int(n or 0)
+    return f"{k}{'th' if 10 <= k % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(k % 10, 'th')}"
 
 
 def _clock_secs(clock):
@@ -18513,7 +18516,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     below = order[my_pos] if my_pos < n else None
     bits = []
     if above:
-        bits.append(f"{val(above) - val(me):.0f} behind {H.escape(_fpl_short(above['name']))} in {my_pos - 1}{_ord(my_pos - 1)}")
+        bits.append(f"{val(above) - val(me):.0f} behind {H.escape(_fpl_short(above['name']))} in {my_pos - 1}{_ord_sfx(my_pos - 1)}")
     if below:
         bits.append(f"{val(me) - val(below):.0f} ahead of {H.escape(_fpl_short(below['name']))}")
     if my_pos > 1:
@@ -18522,7 +18525,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
     best = min(j, key=lambda r: (r["pos"], -r["gw"])) if j else None
     worst = max(j, key=lambda r: (r["pos"], r["gw"])) if j else None
     my_pts = f"{me['proj']:.0f} proj" if live_now and me["to_play"] else str(me["total"])
-    head = (f"<div class='fp-hl'><b>{H.escape(me['name'])} · {my_pos}{_ord(my_pos)} of {n} · "
+    head = (f"<div class='fp-hl'><b>{H.escape(me['name'])} · {my_pos}{_ord_sfx(my_pos)} of {n} · "
             f"{my_pts} pts</b>"
             f"<div>{' · '.join(bits)} · 🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
             f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one{_fpl_proj_head(d)}</div></div>")
@@ -18555,8 +18558,8 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
         ("BEST / WORST GW", f"{bestgw['pts']} (GW{bestgw['gw']}) · {worstgw['pts']} (GW{worstgw['gw']})" if bestgw else "–",
          f"beat the league average {beat} of {len(j)} GWs"),
         ("FORM · LAST 5", f"{form5:.0f} pts/GW", f"league avg {lg5:.0f}/GW · bench: {me['bench']} this GW, {me['bench_all']} season"),
-        ("LEAGUE POSITION", f"{start}{_ord(start)} → {my_pos}{_ord(my_pos)}",
-         (f"high {best['pos']}{_ord(best['pos'])} (GW{best['gw']}) · low {worst['pos']}{_ord(worst['pos'])} (GW{worst['gw']})" if best else "")),
+        ("LEAGUE POSITION", f"{start}{_ord_sfx(start)} → {my_pos}{_ord_sfx(my_pos)}",
+         (f"high {best['pos']}{_ord_sfx(best['pos'])} (GW{best['gw']}) · low {worst['pos']}{_ord_sfx(worst['pos'])} (GW{worst['gw']})" if best else "")),
         ("CHIPS", ("left: " + ", ".join(_FPL_CHIP.get(c, c) for c in left)) if left else "all 4 used",
          f"used {used}" + (f" · {nxt_half}" if not left and nxt_half else (f" · expire {he}" if left and he else ""))),
         ("BENCH POINTS", f"{me['bench']} this GW", f"{me['bench_all']} left on the bench this season"),
@@ -18666,9 +18669,9 @@ def _fpl_proj_cell(d, mid, now_pos):
     if not pp:
         return "<span class='tt'>–</span>"
     k = pp[0]
-    arrow = ("<small style='color:#00ff87'>▲ from " + f"{now_pos}{_ord(now_pos)}</small>" if k < now_pos else
-             "<small style='color:#ff8fa3'>▼ from " + f"{now_pos}{_ord(now_pos)}</small>" if k > now_pos else "<small>holds</small>")
-    return f"<span class='tt'>{k}{_ord(k)}{arrow}</span>"
+    arrow = ("<small style='color:#00ff87'>▲ from " + f"{now_pos}{_ord_sfx(now_pos)}</small>" if k < now_pos else
+             "<small style='color:#ff8fa3'>▼ from " + f"{now_pos}{_ord_sfx(now_pos)}</small>" if k > now_pos else "<small>holds</small>")
+    return f"<span class='tt'>{k}{_ord_sfx(k)}{arrow}</span>"
 
 
 def _fpl_proj_head(d):
@@ -18676,8 +18679,8 @@ def _fpl_proj_head(d):
     if not pp:
         return ""
     k, avg, best, pc = pp
-    return (f"<br>📈 Projected finish: <b>{k}{_ord(k)}</b> (average {avg:.1f} over {FPL_SIMS:,} simulated seasons; "
-            f"likeliest {best}{_ord(best)}, {pc:.0f}%)")
+    return (f"<br>📈 Projected finish: <b>{k}{_ord_sfx(k)}</b> (average {avg:.1f} over {FPL_SIMS:,} simulated seasons; "
+            f"likeliest {best}{_ord_sfx(best)}, {pc:.0f}%)")
 
 
 def _fpl_k(v):
@@ -18688,7 +18691,7 @@ def _fpl_pc(p):
     return "<1%" if 0 < p < 0.5 else f"{p:.0f}%"
 
 
-def _ord(k):
+def _ord_sfx(k):
     return "th" if 10 <= k % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(k % 10, "th")
 
 
@@ -19311,7 +19314,7 @@ def _fpl_mine_tiles(d, me, j, order, my_pos, live_now):
     n = len(ms)
     out = []
     vr = 1 + sum(1 for m in ms if m["value"] > me["value"])
-    out.append(_fpl_tile("💰", "SQUAD VALUE", f"<em>{_fpl_m(me['value'])}</em><small>{vr}{_ord(vr)} of {n}</small>",
+    out.append(_fpl_tile("💰", "SQUAD VALUE", f"<em>{_fpl_m(me['value'])}</em><small>{vr}{_ord_sfx(vr)} of {n}</small>",
                          f"team {_fpl_m(me['value'] - me['bank'])} + <b>{_fpl_m(me['bank'])}</b> bank", "b",
                          _fpl_meter((n - vr) / max(1, n - 1))))
     out.append(_fpl_tile("🔁", "TRANSFERS", f"<em>{me['transfers']}</em><small>{me['ft']} free next</small>",
@@ -19345,8 +19348,8 @@ def _fpl_mine_tiles(d, me, j, order, my_pos, live_now):
         start = j[0]["pos"]
         hi = min(j, key=lambda r: (r["pos"], -r["gw"]))
         lo = max(j, key=lambda r: (r["pos"], r["gw"]))
-        out.append(_fpl_tile("📍", "LEAGUE POSITION", f"<em>{my_pos}{_ord(my_pos)}</em><small>started {start}{_ord(start)}</small>",
-                             f"high <b>{hi['pos']}{_ord(hi['pos'])}</b> GW{hi['gw']} · low <b>{lo['pos']}{_ord(lo['pos'])}</b> GW{lo['gw']}",
+        out.append(_fpl_tile("📍", "LEAGUE POSITION", f"<em>{my_pos}{_ord_sfx(my_pos)}</em><small>started {start}{_ord_sfx(start)}</small>",
+                             f"high <b>{hi['pos']}{_ord_sfx(hi['pos'])}</b> GW{hi['gw']} · low <b>{lo['pos']}{_ord_sfx(lo['pos'])}</b> GW{lo['gw']}",
                              "g" if my_pos < start else "r" if my_pos > start else "n"))
     used = {nm: ev for nm, ev in me["chips_used"]}
     badges = "".join(
@@ -19696,6 +19699,71 @@ def _po_pct(v, settled_hi, settled_lo):
     if v < 0.5 and not settled_lo:
         return "<1%"
     return f"{v:.0f}%"
+
+
+# ============================ this week's games, even when ESPN's scoreboard is stale or blocked (8 Dec 2026)
+# Rick: "this is wrong go on sleeper and compare it". On Tuesday the ESPN scoreboard the bot had was still week 13's
+# (ESPN was also blocking the server), so every week-14 player looked like his game was over: 0 points still to come,
+# every matchup a ~50% coin flip, and the race card then counted those coin flips as results. Now only games from the
+# current Sleeper week count, and any team ESPN doesn't cover is filled in from Sleeper's own NFL schedule
+# (not started = all to come; in progress = about half to come; finished = nothing to come). Bye weeks stay at 0.
+_SLP_SCHED = {"t": 0.0, "rows": None}
+
+
+def _slp_schedule():
+    if _SLP_SCHED["rows"] is None or time.time() - _SLP_SCHED["t"] > 600:
+        season = fetch_url(f"{SLEEPER}/state/nfl").get("season")
+        _SLP_SCHED["rows"] = fetch_url(f"https://api.sleeper.app/schedule/nfl/regular/{season}") or []
+        _SLP_SCHED["t"] = time.time()
+    return _SLP_SCHED["rows"]
+
+
+def _events_this_week(events, week):
+    keep = [e for e in events or [] if (e.get("week") or {}).get("number") in (None, week)]
+    have = set()
+    for e in keep:
+        try:
+            for t in teams_of(e):
+                have.add(sl_team(t["team"]["abbreviation"]))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        rows = [g for g in _slp_schedule() if int(g.get("week") or 0) == int(week)]
+    except Exception as ex:  # noqa: BLE001
+        _log_plain(f"Sleeper schedule unavailable: {ex}")
+        rows = []
+    for g in rows:
+        if g.get("home") in have or g.get("away") in have:
+            continue
+        stt = str(g.get("status") or "")
+        state = "post" if stt == "complete" else "in" if stt == "in_game" else "pre"
+        keep.append({"id": f"slp-{g.get('game_id')}", "week": {"number": week}, "slp_stub": True,
+                     "status": {"type": {"state": state, "completed": state == "post", "shortDetail": ""},
+                                "period": 3 if state == "in" else 1, "clock": 900},
+                     "competitions": [{"competitors": [
+                         {"homeAway": "home", "team": {"abbreviation": g.get("home")}, "score": "0"},
+                         {"homeAway": "away", "team": {"abbreviation": g.get("away")}, "score": "0"}]}]})
+    return keep
+
+
+_nfl_ctx_pre_sched = nfl_ctx
+
+
+def nfl_ctx(st, events):
+    try:
+        wk = int((fetch_url(f"{SLEEPER}/state/nfl") or {}).get("week") or 0)
+        if wk:
+            events = _events_this_week(events, wk)
+    except Exception as ex:  # noqa: BLE001
+        _log_plain(f"this week's games check skipped: {ex}")
+    return _nfl_ctx_pre_sched(st, events)
+
+
+_espn_topup_pre_sched = espn_topup
+
+
+def espn_topup(live, events):
+    return _espn_topup_pre_sched(live, [e for e in events if not e.get("slp_stub")])
 
 
 if __name__ == "__main__":
