@@ -3630,7 +3630,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
         k_ = (status.get(r) or {}).get("status")
         bm = bye_magic(r) if k_ in ("in", "alive") and sport == "nfl" else None
         if bm:
-            return (f"<span class='stc'>{c_}<span class='chip byeq'>{bm} WIN{'S' if bm != 1 else ''} FOR BYE</span></span>")
+            return (f"<span class='stc'>{c_}<span class='chip byeq'>{bm} WIN{'S' if bm != 1 else ''} TO CLINCH BYE</span></span>")
         return c_
 
     def _chip(r, po):
@@ -3640,14 +3640,14 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
         if k == "bye":
             return f"<span class='chip bye'>🔒 BYE {'IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
         if k == "in":
-            return f"<span class='chip in'>🔒 {'IN IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
+            return f"<span class='chip in'>🔒 PLAYOFFS {'IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
         if k == "out":
             return f"<span class='chip out'>❌ {'OUT IF IT HOLDS' if pj_ else 'ELIMINATED'}</span>"
         if k == "alive" and po < 0.5:
             return "<span class='chip mir'>NEEDS A MIRACLE</span>"
         if k == "alive" and s_.get("magic") and s_["magic"] <= 3:
             m = s_["magic"]
-            return f"<span class='chip alive'>{m} WIN{'S' if m != 1 else ''} TO CLINCH</span>"
+            return f"<span class='chip alive'>{m} WIN{'S' if m != 1 else ''} TO CLINCH PLAYOFFS</span>"
         return "<span class='chip alive'>IN THE HUNT</span>" if k else "<span></span>"
     for i, r in enumerate(order, 1):
         x = rec.get(r, {"w": 0, "l": 0, "t": 0, "pf": 0})
@@ -7323,10 +7323,10 @@ def playoff_picture_html(sport, settings, rec, status, changes, odds, week):
         if stt["status"] == "alive" and odds.get(rid, (0, 0))[0] < 0.5:
             chip = "<span class='chip mir'>NEEDS A MIRACLE</span>"      # still possible on paper, never happens in the sims
         elif stt["status"] == "alive":
-            chip = (f"<span class='chip alive'>{stt['magic']} WIN{'S' if stt['magic'] != 1 else ''} TO CLINCH</span>"
+            chip = (f"<span class='chip alive'>{stt['magic']} WIN{'S' if stt['magic'] != 1 else ''} TO CLINCH PLAYOFFS</span>"
                     if stt["magic"] else "<span class='chip alive'>IN THE HUNT</span>")
         else:
-            chip = f"<span class='chip {stt['status']}'>{ {'bye': 'BYE ✓', 'in': 'CLINCHED ✓', 'out': 'ELIMINATED'}[stt['status']] }</span>"
+            chip = f"<span class='chip {stt['status']}'>{ {'bye': 'BYE ✓', 'in': 'PLAYOFFS ✓', 'out': 'ELIMINATED'}[stt['status']] }</span>"
         cls = " cut" if stt["seed"] == n else (" byecut" if stt["seed"] == byes and byes else "")
         rows.append(f"<div class='pr3{cls}{' new' if rid in newset else ''}'><span class='sd'>{stt['seed']}</span>"
                     f"<span class='m'>{H.escape(people.get(rid, {}).get('manager', '?'))}</span>"
@@ -10621,13 +10621,22 @@ def recap_v2_html(sport, week, live, settings):
     # card 2: the race
     rows = ["<div class='trw h'><span>#</span><span>MANAGER</span><span>W-L</span><span>PF</span><span>PLAYOFFS</span>"
             "<span style='text-align:right'>TITLE</span></div>"]
+    try:                                 # 8 Dec 2026: 100% / 0% only when it's mathematically settled
+        _st2 = playoff_status(league_settings(sport), rec, week)
+    except Exception as e:  # noqa: BLE001
+        _log_plain(f"recap race status skipped: {e}")
+        _st2 = {}
+
+    def _pt(v, r, title=False):
+        k_ = (_st2.get(r) or {}).get("status")
+        return _po_pct(v, k_ in ("in", "bye") and not title, k_ == "out")
     for i, r in enumerate(table, 1):
         x = rec[r]
         po, ti = odds[r]
         rows.append(f"<div class='trw{' cut' if i == n_po else ''}{' out' if po < 0.5 else ''}'><span class='k'>{i}</span>"
                     f"<span class='m'>{H.escape(names.get(r, '?'))}</span><span>{x['w']}-{x['l']}{'-' + str(x['t']) if x['t'] else ''}</span>"
-                    f"<span class='pf'>{x['pf']:.0f}</span><span class='po'><span>{po:.0f}%</span><i><em style='width:{max(po, 1.5):.0f}%'></em></i></span>"
-                    f"<span class='ti'>{ti:.0f}%</span></div>")
+                    f"<span class='pf'>{x['pf']:.0f}</span><span class='po'><span>{_pt(po, r)}</span><i><em style='width:{max(po, 1.5):.0f}%'></em></i></span>"
+                    f"<span class='ti'>{_pt(ti, r, True)}</span></div>")
     fav = max(odds, key=lambda r: odds[r][1])
     side = [f"<div class='sdt'><div class='k'>🏆 TITLE FAVOURITE</div><div class='v'>{H.escape(names[fav])}</div>"
             f"<div class='x'><b>{odds[fav][1]:.0f}%</b> to win it all</div></div>"]
@@ -10642,7 +10651,7 @@ def recap_v2_html(sport, week, live, settings):
         if pairs:
             a, b = max(pairs, key=lambda p: min(odds[p[0]][0], odds[p[1]][0]) + 0.3 * (odds[p[0]][0] + odds[p[1]][0]))
             side.append(f"<div class='sdt'><div class='k'>👀 GAME TO WATCH NEXT WEEK</div><div class='x'><b>{H.escape(names[a])}</b> v "
-                        f"<b>{H.escape(names[b])}</b><br>playoff odds {odds[a][0]:.0f}% and {odds[b][0]:.0f}%</div></div>")
+                        f"<b>{H.escape(names[b])}</b><br>playoff odds {_pt(odds[a][0], a)} and {_pt(odds[b][0], b)}</div></div>")
     except Exception as e:  # noqa: BLE001
         _log_plain(f"recap next week unavailable: {e}")
     try:
@@ -10687,21 +10696,25 @@ def playoff_picture_v2_html(sport, settings, rec, status, changes, odds, week):
         r = rec[rid]
         stamps.append(f"<div class='stp2 {new}'>{_avatar(pe)}<div><b>{H.escape(pe['manager'])}</b>"
                       f"<small>{words[new]} · {r['w']}-{r['l']}</small></div></div>")
-    rows = ["<div class='trw h' style='grid-template-columns:34px minmax(0,1fr) 70px 220px 84px'><span>#</span><span>MANAGER</span>"
+    rows = ["<div class='trw h' style='grid-template-columns:34px minmax(0,1fr) 70px 330px 84px'><span>#</span><span>MANAGER</span>"
             "<span>W-L</span><span>STATUS</span><span style='text-align:right'>ODDS</span></div>"]
     for rid in sorted(rec, key=lambda r: status[r]["seed"]):
         x, stt = rec[rid], status[rid]
         if stt["status"] == "alive" and odds.get(rid, (0, 0))[0] < 0.5:
             chip = "<span class='chip mir'>NEEDS A MIRACLE</span>"
         elif stt["status"] == "alive":
-            chip = (f"<span class='chip alive'>{stt['magic']} WIN{'S' if stt['magic'] != 1 else ''} TO CLINCH</span>"
+            chip = (f"<span class='chip alive'>{stt['magic']} WIN{'S' if stt['magic'] != 1 else ''} TO CLINCH PLAYOFFS</span>"
                     if stt["magic"] else "<span class='chip alive'>IN THE HUNT</span>")
         else:
-            chip = f"<span class='chip {stt['status']}'>{ {'bye': 'BYE ✓', 'in': 'CLINCHED ✓', 'out': 'ELIMINATED'}[stt['status']] }</span>"
+            chip = f"<span class='chip {stt['status']}'>{ {'bye': 'BYE ✓', 'in': 'PLAYOFFS ✓', 'out': 'ELIMINATED'}[stt['status']] }</span>"
+        bm_ = stt.get("bye_magic") if sport == "nfl" and stt["status"] in ("in", "alive") else None
+        if bm_:                          # 8 Dec 2026 (Rick: "1 win to clinch what, playoffs or bye")
+            chip += (f"<span class='chip alive' style='margin-left:6px;color:#ffd166;border:1px solid rgba(255,209,102,.6)'>"
+                     f"{bm_} WIN{'S' if bm_ != 1 else ''} TO CLINCH BYE</span>")
         rows.append(f"<div class='trw{' cut' if stt['seed'] == n else ''}{' out' if stt['status'] == 'out' else ''}' "
-                    f"style='grid-template-columns:34px minmax(0,1fr) 70px 220px 84px'><span class='k'>{stt['seed']}</span>"
+                    f"style='grid-template-columns:34px minmax(0,1fr) 70px 330px 84px'><span class='k'>{stt['seed']}</span>"
                     f"<span class='m'>{H.escape(people.get(rid, {}).get('manager', '?'))}</span><span>{x['w']}-{x['l']}</span>"
-                    f"<span style='justify-self:start'>{chip}</span><span class='ti' style='color:#fff'>{odds.get(rid, (0, 0))[0]:.0f}%</span></div>")
+                    f"<span style='justify-self:start;white-space:nowrap'>{chip}</span><span class='ti' style='color:#fff'>{_po_pct(odds.get(rid, (0, 0))[0], stt['status'] in ('in', 'bye'), stt['status'] == 'out')}</span></div>")
     ins = [people[c[0]]["manager"] for c in changes if c[2] in ("in", "bye") and c[0] in people]
     outs = [people[c[0]]["manager"] for c in changes if c[2] == "out" and c[0] in people]
     head = " · ".join(x for x in ((" & ".join(ins) + (" clinch!" if len(ins) > 1 else " clinches!")) if ins else "",
@@ -19673,6 +19686,16 @@ def playoff_status(settings, rec, week):
             out.setdefault(r, {}).update(v)
     return out
 
+
+
+# 8 Dec 2026 (Rick: "needs to specify 1 win to clinch what, playoffs or bye"; iKinGKicKz: "says 100% no?"):
+# a percentage shows 100% / 0% only once it's mathematically settled; otherwise >99% / <1%
+def _po_pct(v, settled_hi, settled_lo):
+    if v >= 99.5 and not settled_hi:
+        return ">99%"
+    if v < 0.5 and not settled_lo:
+        return "<1%"
+    return f"{v:.0f}%"
 
 
 if __name__ == "__main__":
