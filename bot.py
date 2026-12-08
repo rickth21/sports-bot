@@ -3501,6 +3501,29 @@ RACE_CSS = """
 """
 
 
+def _final_scores_html(live, ol):
+    """Finished week: each matchup's final score, winner bright, loser dimmed (8 Dec 2026)."""
+    import html as H
+    cells = []
+    for pr in live.get("pairs") or []:
+        if len(pr) != 2:
+            continue
+        a_, b_ = pr
+        sa = float(ol[a_].get("cur") or ol[a_].get("proj") or 0)
+        sb = float(ol[b_].get("cur") or ol[b_].get("proj") or 0)
+        wa = sa >= sb
+        def _side(r, sc, won, right):
+            nm = f"<span style='font-size:21px;font-weight:{800 if won else 600};color:{'#f2f4f8' if won else '#7d879b'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>{H.escape(live['rosters'][r]['manager'])}</span>"
+            pt = f"<b style='font-size:24px;font-weight:900;font-variant-numeric:tabular-nums;color:{'#3ddc97' if won else '#7d879b'}'>{sc:.2f}</b>"
+            return (pt + nm) if right else (nm + pt)
+        cells.append("<div style='display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:14px;align-items:center;"
+                     "background:rgba(255,255,255,.05);border-radius:10px;padding:10px 18px'>"
+                     f"<div style='display:flex;justify-content:space-between;gap:12px;min-width:0'>{_side(a_, sa, wa, False)}</div>"
+                     "<span style='font-size:14px;font-weight:800;color:#7d879b;letter-spacing:1px'>FINAL</span>"
+                     f"<div style='display:flex;justify-content:space-between;gap:12px;min-width:0'>{_side(b_, sb, not wa, True)}</div></div>")
+    return f"<div style='display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px'>{''.join(cells)}</div>"
+
+
 def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     import html as H
     live, ol, base, week = ctx["live"], ctx["ol"], ctx["base"], ctx["week"]
@@ -3538,13 +3561,24 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
             status = playoff_status(league_settings(sport), rec, week)
         except Exception as e:  # noqa: BLE001
             _log_plain(f"race projected status skipped: {e}")
+    # 8 Dec 2026 (Rick: "hasnt realised the last game has finished"): once every game of the week is over, its
+    # results are final, not "as it stands": the statuses are real (CLINCHED, not IF IT HOLDS) and nothing says LIVE
+    wk_final = False
+    if proj_wk:
+        try:
+            wk_final = completed_week(sport, league_settings(sport)) >= week
+        except Exception as e:  # noqa: BLE001
+            _log_plain(f"race week-final check skipped: {e}")
+        if wk_final:
+            status_now, rec0 = status, rec
+    live_wk = proj_wk and not wk_final
 
     def _standing(r):                     # league standings: record, then points for (Sleeper's tiebreak)
         x = rec.get(r) or {"w": 0, "l": 0, "t": 0, "pf": 0}
         return (-(x["w"] + 0.5 * x["t"]), -x["pf"])
     order = sorted(ol, key=_standing)
     rows = ["<div class='rr2 h'><span>#</span><span>MANAGER</span><span>STATUS</span>"
-            f"<span>{'W-L*' if proj_wk else 'W-L'}</span><span>PF</span><span>PA</span>"
+            f"<span>{'W-L*' if live_wk else 'W-L'}</span><span>PF</span><span>PA</span>"
             "<span>PLAYOFFS · SINCE YESTERDAY</span><span>TITLE CHANCE</span></div>"]
 
     # 7 Dec 2026 (Rick: "finishing in the top 2 clinches a first round bye, that should be shown"): bye line in the
@@ -3582,7 +3616,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
             return ""
         k = _pick_clinched(r, rec, rem_)
         if k:
-            k0 = _pick_clinched(r, rec0, rem_ + 1) if proj_wk else k
+            k0 = _pick_clinched(r, rec0, rem_ + 1) if live_wk else k
             return f"<span class='chip dpk'>🎯 #{k} PICK {'CLINCHED' if k0 == k else 'IF IT HOLDS'}</span>"
         if place > len(order) - n_dp:
             return f"<span class='chip dpq'>🎯 #{len(order) - place + 1} PICK FOR NOW</span>"
@@ -3602,7 +3636,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     def _chip(r, po):
         s_ = (status.get(r) or {})
         k = s_.get("status")
-        pj_ = proj_wk and k != (status_now.get(r) or {}).get("status")    # only true if this week ends as projected
+        pj_ = live_wk and k != (status_now.get(r) or {}).get("status")    # only true if this week ends as projected
         if k == "bye":
             return f"<span class='chip bye'>🔒 BYE {'IF IT HOLDS' if pj_ else 'CLINCHED'}</span>"
         if k == "in":
@@ -3641,21 +3675,22 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
                     f"background:linear-gradient(90deg,#d97757,#f2a77f)'></div></div>{mv}</span>"
                     f"<span class='o2'><span>{ti_t}</span><div class='rb'><div style='width:{min(100, max(ti * 2.5, 1.5)):.1f}%;"
                     f"background:linear-gradient(90deg,#e8b13c,#ffe08a)'></div></div></span></div>")
-    left = max(0, po_start - week)
+    left = max(0, po_start - week - (1 if wk_final else 0))
     # 7 Dec 2026 (Rick: "mention this is live during the gameweek based on current projections")
     livebar = ("<div class='livebar'><b>🔴 LIVE DURING THE GAMEWEEK · AS IT STANDS</b> Records, PF/PA, order, status and odds "
                "count this week's games as they're projected to finish right now (current projections), "
                "so they move as the games are played"
                + (f" · <b style='color:#ffd166;margin:0'>gold line</b> = top {_byes(n_po)}, first-round bye" if sport == "nfl" and _byes(n_po) else "")
                + (" · <b style='color:#7cc4ff;margin:0'>blue line</b> = bottom 3, the top 3 draft picks" if sport == "nfl" else "")
-               + "</div>") if proj_wk else ""
+               + "</div>") if live_wk else ""
     body = (f"<div class='top'><div class='lg'><img src='{NBA_LOGO if sport == 'nba' else NFL_LOGO}'>{H.escape(league.upper())} · PLAYOFF RACE · "
-            f"{H.escape(title_date.upper())}</div><div class='pill'>{'🔴 LIVE · ' if proj_wk else ''}WEEK {week} {'AS IT STANDS' if proj_wk else 'IN PROGRESS'}</div></div>"
+            f"{H.escape(title_date.upper())}</div><div class='pill'>{'🔴 LIVE · ' if live_wk else ''}WEEK {week} {'FINAL' if wk_final else 'AS IT STANDS' if proj_wk else 'IN PROGRESS'}</div></div>"
             f"{livebar}<div class='rt'>{''.join(rows)}</div>"
-            f"<div class='race-note'>{'*W-L and order count this week as finishing as projected right now (live win chance) · ' if proj_wk else 'Current standings (record, then points for) · '}top {n_po} make the playoffs (dashed line){f', top {n_bye} get a first-round bye (gold line)' if n_bye and sport == 'nfl' else ''} · playoffs start week {po_start} · "
-            f"{left} regular-season week{'s' if left != 1 else ''} to go, including this one · "
-            f"odds simulate the rest of this week and every week after, 4,000 times</div>"
-            f"<div class='sec'>THIS WEEK'S MATCHUPS · WIN CHANCE RIGHT NOW</div>{compact_matchups_html(live, ol, live['pairs'])}")
+            f"<div class='race-note'>{f'Week {week} is final: every game is over · ' if wk_final else '*W-L and order count this week as finishing as projected right now (live win chance) · ' if proj_wk else 'Current standings (record, then points for) · '}top {n_po} make the playoffs (dashed line){f', top {n_bye} get a first-round bye (gold line)' if n_bye and sport == 'nfl' else ''} · playoffs start week {po_start} · "
+            f"{left} regular-season week{'s' if left != 1 else ''} to go{'' if wk_final else ', including this one'} · "
+            f"odds simulate {'every week still to play' if wk_final else 'the rest of this week and every week after'}, 4,000 times</div>"
+            f"<div class='sec'>{f'WEEK {week} FINAL RESULTS' if wk_final else 'THIS WEEK' + chr(39) + 'S MATCHUPS · WIN CHANCE RIGHT NOW'}</div>"
+            f"{_final_scores_html(live, ol) if wk_final else compact_matchups_html(live, ol, live['pairs'])}")
     # 7 Dec 2026 (Rick: "on the far right of these posts, there should be a large american football or NBA basketball
     # so people can tell the difference instantly"): big sport ball at the right end of the headline box
     ball = "🏀" if sport == "nba" else "🏈"
@@ -17720,7 +17755,7 @@ def _slash_handle(ix):
     try:
         got, png = _po_fresh()
         if png:
-            txt = f"📈 **PLAYOFF ODDS** · live, as it stands at {got[2]:%H:%M} · asked for by {by}"
+            txt = f"📈 **PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}"
             if _ix_edit(ix, txt, png):
                 _log_plain(f"/playoffs for {by}: posted")
             elif discord(NFL_HOOK, [], "playoffs.png", content=txt, files={"playoffs.png": png}):
@@ -17959,7 +17994,7 @@ def _slash_handle(ix):
     try:
         got, png = _po_fresh_nba()
         if png:
-            txt = f"🏀 **NBA PLAYOFF ODDS** · live, as it stands at {got[2]:%H:%M} · asked for by {by}"
+            txt = f"🏀 **NBA PLAYOFF ODDS** · up to date at {got[2]:%H:%M} · asked for by {by}"
             if _ix_edit(ix, txt, png, "playoffsnba.png"):
                 _log_plain(f"/playoffsnba for {by}: posted")
             return
