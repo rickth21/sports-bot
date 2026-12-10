@@ -8654,10 +8654,10 @@ def wb_pins(st):
         if not b.get("msg") or b["msg"] == "capture" or not b.get("ch"):
             continue
         p = b.setdefault("pin", {"state": "none"})
-        want = (_wb_cfg(b["sport"]).get("pin", True) and b["start"] - 120 <= now < b["end"]
+        # 10 Dec 2026 (Rick: "the most recent fixture board isnt pinned?"): the newest board stays pinned until the next
+        # week's board replaces it, so there's no gap between Tuesday 12:00 and the next Thursday-night kick-off
+        want = (_wb_cfg(b["sport"]).get("pin", True) and b["start"] - 120 <= now
                 and newest.get(b["sport"]) == k)
-        if p["state"] == "pinned" and now < b["end"] < now + 900:
-            _wb_wake(b["end"])                              # unpin on the minute, not at the next idle check
         if now < p.get("next", 0):
             continue
         if want and p["state"] != "pinned":
