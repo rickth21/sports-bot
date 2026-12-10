@@ -8314,21 +8314,21 @@ def _wb_nfl_events(week):
 
 
 def wb_nfl_window(week, events=None):
-    """(start, end) UK datetimes: 00:00 on the day of the week's first kick-off, never later than Friday 00:00
-    (Thursday night) -> Tuesday 12:00 after the last game."""
+    """(start, end) UK datetimes: Tuesday 12:00 before the week's first kick-off -> Tuesday 12:00 after the last game."""
     events = events if events is not None else _wb_nfl_events(week)
     if not events:
         return None
     kicks = sorted(parse_time(e["date"]).astimezone(UK) for e in events)
     first, last = kicks[0], kicks[-1]
-    day = first.replace(hour=0, minute=0, second=0, microsecond=0)
-    if first.weekday() in (4, 5, 6):                       # Fri/Sat/Sun first game: from Friday 00:00
-        day -= timedelta(days=first.weekday() - 4)
-    start = day                                            # Wed/Thu games (Thanksgiving, Christmas): that day 00:00
+    # 10 Dec 2026 (Rick: "new NFL week one should come at Tuesday 12:00pm but it didnt"): the new week's board goes up
+    # on the Tuesday at 12:00 before its first kick-off, the moment last week's board ends, so there's never a gap
+    start = (first - timedelta(days=(first.weekday() - 1) % 7)).replace(hour=12, minute=0, second=0, microsecond=0)
+    if start >= first:
+        start -= timedelta(days=7)
     end = (last + timedelta(days=(1 - last.weekday()) % 7)).replace(hour=12, minute=0, second=0, microsecond=0)
     if end <= last:
         end += timedelta(days=7)
-    return start, min(end, start + timedelta(days=7, hours=12))
+    return start, min(end, start + timedelta(days=8))
 
 
 def wb_nba_window(now=None):
