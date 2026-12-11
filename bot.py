@@ -19766,5 +19766,84 @@ def espn_topup(live, events):
     return _espn_topup_pre_sched(live, [e for e in events if not e.get("slp_stub")])
 
 
+# ============================ EVERY interception in a prime-time game (11 Dec 2026)
+# Rick: "an interception in a primetime game should appear". Before, a pick only posted if it moved ESPN's win chance by
+# nfl.game_changer_swing (12) points, or came in the last 2:00 of a one-score game. Now every interception in a prime-time
+# game gets the turnover card (pick-sixes still go out as touchdowns). Big swings keep the GAME-CHANGER card and crunch-time
+# picks keep their COMEBACK ON / GAME OVER card; this only adds the rest. Config nfl.every_interception (default on).
+def _prime_ints(summary, event):
+    """[(play id, play, defence abbr)] for every non-TD interception, from the drive log."""
+    away, home = teams_of(event)
+    abbrs = [away["team"]["abbreviation"], home["team"]["abbreviation"]]
+    dr = summary.get("drives") or {}
+    out, seen = [], set()
+    for dv in list(dr.get("previous") or []) + ([dr["current"]] if dr.get("current") else []):
+        off = (dv.get("team") or {}).get("abbreviation", "")
+        if off not in abbrs:
+            continue
+        de = abbrs[1] if off == abbrs[0] else abbrs[0]
+        for p in dv.get("plays") or []:
+            tt = (p.get("type") or {}).get("text") or ""
+            pid = str(p.get("id"))
+            if "Interception" in tt and "touchdown" not in tt.lower() and pid not in seen:
+                seen.add(pid)
+                out.append((pid, p, de))
+    return out
+
+
+def post_interception(event, play, summary, ctx, de):
+    away, home = teams_of(event)
+    def_home = home["team"]["abbreviation"] == de
+    sw = _win_swing(summary, play.get("id"), def_home)
+    gb, ga = sw if sw else (50.0, 50.0)
+    ga = max(ga, gb + 0.01)                              # the card reads the gaining side off the swing direction
+    before, after = (gb, ga) if def_home else (100 - gb, 100 - ga)
+    html_text, kind, hero, victim, gt, lt, b2, a2 = nfl_gc_html(event, play, summary, ctx["live"], ctx["ol"], before, after)
+    html_text = html_text.replace("GAME-CHANGER · ", "PICKED OFF · ", 1)
+    nick = gt["team"].get("name") or gt["team"]["abbreviation"]
+    what = f"{hero} picks off {victim}!" if victim else f"{hero} with the interception!"
+    m = re.search(r"INTERCEPTED by .+? at ([A-Z]{2,3} \d+)", play.get("text") or "")
+    where = f"Picked at the {m.group(1)} · " if m else ""
+    embed = {"author": AU_NFL(), "color": color(gt["team"].get("color")), "title": f"Interception: {what}",
+             "description": f"{where}{nick} win chance {b2:.0f}% → {a2:.0f}% (ESPN)" if sw else where.rstrip(" ·")}
+    return _post_card(NFL_HOOK, html_text, f"🏈 INTERCEPTION · {nick.upper()}", embed, "int.png")
+
+
+_nfl_prime_slot_int = nfl_prime_slot
+
+
+def nfl_prime_slot(slot, st, getctx, force=False):
+    active = _nfl_prime_slot_int(slot, st, getctx, force)
+    cfg = CONFIG.get("nfl") or {}
+    if not cfg.get("every_interception", True):
+        return active
+    thr = float(cfg.get("game_changer_swing") or 0)
+    for e in slot:
+        if e["status"]["type"]["state"] != "in":
+            continue
+        g = st["nfl"].setdefault(e["id"], {"date": e["date"][:10], "tds": [], "pending": {}})
+        try:
+            summary = fetch(f"football/nfl/summary?event={e['id']}")
+            crunch = {k for k, _, _ in crunch_turnovers(summary, e)} if cfg.get("turnover_alerts", True) else set()
+            big = {str(p.get("id")) for p, _, _ in game_changers(summary, thr)} if thr else set()
+            done = {str(x) for x in g.setdefault("gc", []) + g.setdefault("tod", [])}
+            for pid, p, de in _prime_ints(summary, e):
+                if pid in done or pid in crunch or pid in big:
+                    continue                                   # already posted, or another card covers it
+                wc = p.get("wallclock")
+                if wc and time.time() - _wallclock_ts(wc) > 600:
+                    g["gc"].append(pid)                        # older than 10 minutes (bot restarted): don't post late
+                    continue
+                if not td_ready(summary, p, g.setdefault("seen", {}).setdefault(pid, time.time())):
+                    continue
+                ctx = getctx()
+                if ctx and post_interception(e, p, summary, ctx, de):
+                    g["gc"].append(pid)
+                    _log_plain(f"interception {pid}: posted")
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"interception check skipped: {ex}")
+    return active
+
+
 if __name__ == "__main__":
     main()
