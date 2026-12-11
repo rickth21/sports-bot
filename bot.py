@@ -18831,8 +18831,8 @@ def main():
 #   * after the deadline: what he locked in is recorded next to the suggestion; when the GW is finished both are scored
 #     (the suggestion with the same captain / vice / auto-sub / chip rules and its own hits).
 #   * the main FPL card's bottom row is now his coach: captaincy, bench, transfers/hits, chips, the leaks, the race.
-# xP: FPL's own expected points (ep_next) for the coming GW; for the two after it, the same scoring rate scaled by
-# fixture difficulty (FPL FDR) and availability.  Public API only: no logins, no paid tools.
+# xP: our season-based projection averaged with Onside Arena's (see _fpl_xp), for the coming GW and the two after it.
+#  Public API only: no logins, no paid tools.
 FPL_RICK_DISCORD = "423233693012721664"                 # rickth21 (server owner)
 FPL_COACH = ROOT / "fpl_coach.json"
 FPL_SUGGEST_BEFORE = 24 * 3600
@@ -18862,24 +18862,104 @@ def _fpl_fixmap(fixtures):
     return out
 
 
-def _fpl_xp(boot, fixtures, gw, n=3):
+# Expected points: a straight port of Bottinho's model (football-alerts/src/fplextras.js, projectPoints + blendXp).
+# FPL's own ep_next is just "form" (points per game over the last 30 days x chance of playing), so one hot month made a
+# player look like a captain and one quiet month buried a premium. The projection is built from the season instead:
+# points per game next to what his expected goals, assists, clean sheets, saves and bonus are worth, scaled by FPL's
+# difficulty rating for each fixture (home/away too), how often he starts and whether he's fit. Blank gameweek = 0.
+# Then averaged with Onside Arena's published xP (CC-BY-4.0) wherever Onside has the player for that gameweek.
+_XP_GOAL = {1: 10, 2: 6, 3: 5, 4: 4}
+_XP_CS = {1: 4, 2: 4, 3: 1, 4: 0}
+_XP_FDR = {1: 1.2, 2: 1.1, 3: 1.0, 4: 0.9, 5: 0.8}
+ONSIDE_CSV = "https://onsidearena.com/data/graded-predictions.csv"
+_ONSIDE = {"t": 0.0, "text": None}
+
+
+def _xp_clamp(v, a, b):
+    return max(a, min(b, v))
+
+
+def _xp_round1(v):
+    import math
+    return math.floor(v * 10 + 0.5) / 10                    # JS Math.round(x * 10) / 10
+
+
+def _fpl_project(e, games, played):
+    """projectPoints(p, games, played). games: [(home, fdr)]."""
+    if not games or not played:
+        return 0.0
+    cop = e.get("chance_of_playing_next_round")
+    avail = cop / 100 if cop is not None else (0.0 if (e.get("status") or "a") in ("i", "s", "u", "n") else 1.0)
+    minutes = e.get("minutes") or 0
+    if not avail or not minutes:
+        return 0.0
+    f_ = lambda k: float(e.get(k) or 0)                          # noqa: E731
+    pos = e["element_type"]
+    n90 = minutes / 90
+    plays = _xp_clamp(max((e.get("starts") or 0) / played, n90 / played), 0, 1)
+    total = 0.0
+    for home, fdr in games:
+        f = _XP_FDR.get(fdr, 1) * (1.04 if home else 0.96)
+        underlying = (2 + (f_("expected_goals_per_90") * _XP_GOAL[pos] + f_("expected_assists_per_90") * 3) * f
+                      + _XP_CS[pos] * _xp_clamp(f_("clean_sheets_per_90") * f, 0, 0.7)
+                      - ((f_("expected_goals_conceded_per_90") / f) / 2 if pos <= 2 else 0)
+                      + (f_("saves_per_90") / 3 if pos == 1 else 0)
+                      + (((e.get("bonus") or 0) / n90) * f ** 0.5 if n90 else 0))
+        total += plays * (0.5 * f_("points_per_game") * f + 0.5 * underlying)
+    return _xp_round1(total * avail)
+
+
+def _onside_parse(text, gw):
+    """parseOnside(text, gw): {player_id: onside_xp} for that gameweek."""
+    out = {}
+    lines = str(text or "").strip().splitlines()
+    head = (lines.pop(0) if lines else "").split(",")
+    try:
+        i_gw, i_id, i_xp = head.index("gw"), head.index("player_id"), head.index("onside_xp")
+    except ValueError:
+        return out
+    for line in lines:
+        c = line.split(",")
+        try:
+            if int(float(c[i_gw])) != gw or c[i_xp] == "":
+                continue
+            out[int(float(c[i_id]))] = float(c[i_xp])
+        except (ValueError, IndexError):
+            continue
+    return out
+
+
+def _onside_text():
+    if _ONSIDE["text"] is None or time.time() - _ONSIDE["t"] > 1800:
+        req = urllib.request.Request(ONSIDE_CSV, headers={"User-Agent": "DiscordBot (sports-bot, 1.0)"})
+        _ONSIDE["text"] = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+        _ONSIDE["t"] = time.time()
+    return _ONSIDE["text"]
+
+
+def _blend_xp(ours, onside):
+    """blendXp: the average of the two models; ours alone if Onside lacks the player, and 0 stays 0 (injured / blank)."""
+    if onside is None or not ours:
+        return ours
+    return _xp_round1((ours + onside) / 2)
+
+
+def _fpl_xp(boot, fixtures, gw, n=3, onside_text=None):
     fm = _fpl_fixmap(fixtures)
+    played = sum(1 for ev in boot.get("events") or [] if ev.get("finished"))
+    if onside_text is None:
+        try:
+            onside_text = _onside_text()
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"Onside xP unavailable: {ex}")
+            onside_text = ""
+    ons = [_onside_parse(onside_text, gw + k) for k in range(n)]
     out = {}
     for e in boot["elements"]:
-        t = e["team"]
-        ep = max(0.0, float(e.get("ep_next") or 0))
-        f0 = fm.get(gw, {}).get(t, [])
-        bad = e["status"] in ("i", "s", "u", "n")
-        cop = e.get("chance_of_playing_next_round")
-        avail = 1.0 if e["status"] == "a" else (float(cop) / 100 if cop is not None else (0.0 if bad else 0.5))
-        ppg = max(0.0, float(e.get("points_per_game") or 0))
-        per_game = (ep / max(avail, 0.25) / max(1, len(f0))) if (ep > 0 and f0) else ppg
-        base = max(0.0, 0.5 * per_game + 0.5 * ppg)          # FPL's short-term view blended with the season rate
-        xs = [ep]
-        for k in range(1, n):
-            fs = fm.get(gw + k, {}).get(t, [])
-            a = 1.0 if e["status"] == "a" else min(1.0, avail + 0.3 * k)
-            xs.append(base * a * sum(_FDR_M[min(5, max(1, dd))] for _, _, dd in fs))
+        xs = []
+        for k in range(n):
+            games = [(home, d) for _, home, d in fm.get(gw + k, {}).get(e["team"], [])]
+            xs.append(_blend_xp(_fpl_project(e, games, played), ons[k].get(e["id"])))
         out[e["id"]] = xs
     return out, fm
 
@@ -19141,8 +19221,8 @@ def fpl_suggest_html(s, boot=None, fixtures=None):
             f"</div><div><div class='sg-h'>SUGGESTED XI · BENCH ORDER LEFT TO RIGHT</div>"
             f"<div class='pitch'>{rows}{bench}</div></div></div>"
             f"<div class='sg-n'>Built from your squad at the GW{s['squad_gw']} deadline: moves you've already made this week can't be seen until "
-            f"the deadline. Selling prices from your transfer history. xP = FPL's own expected points for GW{gw}; the 3-GW figure adds GW{gw + 1} "
-            f"and GW{gw + 2} at the same scoring rate scaled by fixture difficulty. A free move needs +1.5 xP over 3 GWs, a −4 hit needs +6. "
+            f"the deadline. Selling prices from your transfer history. xP = our projection (season points per game + xG, xA, clean sheets, saves and bonus, scaled by each "
+            f"fixture's difficulty, minutes and fitness) averaged with Onside Arena's xP; the 3-GW figure adds GW{gw + 1} and GW{gw + 2} the same way. A free move needs +1.5 xP over 3 GWs, a −4 hit needs +6. "
             f"After the deadline I record what you locked in and score both when GW{gw} ends.</div>")
     return _card("--a:#00ff87;--h:#37003c", body, extra_css=FPL_SUG_CSS, width=1400)
 
