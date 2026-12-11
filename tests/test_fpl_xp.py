@@ -62,6 +62,36 @@ def test_form_spike_cannot_beat_better_projection():
     assert bot._fpl_xp(boot, fixtures, 12, onside_text="")[0][2] == xp[2]
 
 
+def test_race_card_live_projection_uses_model_not_ep_this():
+    """fpl_data's 'still to come' figure (main FPL race card) comes from _fpl_xp, never FPL's ep_this/ep_next/form."""
+    spike = {**STRIKER, "id": 2, "web_name": "Spike", "element_type": 3, "points_per_game": "3.1", "minutes": 520, "starts": 5,
+             "bonus": 3, "expected_goals_per_90": "0.12", "expected_assists_per_90": "0.10", "ep_this": "9.0", "ep_next": "9.0", "form": "9.0"}
+    star = {**STRIKER, "id": 3, "web_name": "Star", "element_type": 3, "ep_this": "2.0", "ep_next": "2.0", "form": "2.0"}
+    events = [{"id": i, "finished": i <= 11, "is_current": i == 12, "is_next": i == 13, "deadline_time": "2026-12-20T11:00:00Z"}
+              for i in range(1, 39)]
+    fx = [{"event": 12, "team_h": 1, "team_a": 2, "team_h_difficulty": 3, "team_a_difficulty": 3, "started": False,
+           "finished": False, "minutes": 0}]
+    picks = {"picks": [{"element": 2, "position": 1, "is_captain": False, "is_vice_captain": False, "multiplier": 1},
+                       {"element": 3, "position": 2, "is_captain": False, "is_vice_captain": False, "multiplier": 1}],
+             "entry_history": {"points": 0, "event_transfers_cost": 0}, "active_chip": None}
+    api = {"bootstrap-static/": {"elements": [spike, star], "events": events, "chips": []},
+           f"leagues-classic/{bot.FPL_LEAGUE}/standings/": {"league": {"name": "L"}, "standings": {"results": [
+               {"entry": 9, "player_name": "Rick", "entry_name": "R"}]}},
+           "fixtures/?event=12": fx, "event/12/live/": {"elements": []},
+           "entry/9/history/": {"current": [], "chips": []}, "entry/9/event/12/picks/": picks}
+    real_fpl, real_ons = bot._fpl, bot._onside_text
+    bot._fpl, bot._onside_text = (lambda path: api[path]), (lambda: "")
+    try:
+        d = bot.fpl_data()
+        xp, _ = bot._fpl_xp(api["bootstrap-static/"], fx, 12, n=1, onside_text="")
+    finally:
+        bot._fpl, bot._onside_text = real_fpl, real_ons
+    m = d["mgrs"][0]
+    want = xp[2][0] + xp[3][0]
+    assert abs(m["proj_gw"] - want) < 1e-6, (m["proj_gw"], want)
+    assert abs(m["proj_gw"] - 11.0) > 0.5, "still reading ep_this (9.0 + 2.0)"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
