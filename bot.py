@@ -18200,8 +18200,8 @@ def _fpl_live_points(picks, chip, live, done, etype):
 
 
 def fpl_data():
-    """Everything the FPL cards need, live: points as they stand + FPL's own expected points (ep_this) for whoever is
-    still to play, so the table is 'as it stands' like the NFL race cards."""
+    """Everything the FPL cards need, live: points as they stand + our expected points (_fpl_xp: season projection averaged
+    with Onside Arena, not FPL's form-only ep_this) for whoever is still to play, so the table is 'as it stands'."""
     boot = _fpl("bootstrap-static/")
     els = {e["id"]: e for e in boot["elements"]}
     names = {i: e["web_name"] for i, e in els.items()}
@@ -18213,6 +18213,11 @@ def fpl_data():
     lg = _fpl(f"leagues-classic/{FPL_LEAGUE}/standings/")
     fx = _fpl(f"fixtures/?event={gw}")
     live = {e["id"]: e["stats"] for e in _fpl(f"event/{gw}/live/").get("elements", [])}
+    try:
+        gw_xp = {i: v[0] for i, v in _fpl_xp(boot, fx, gw, n=1)[0].items()}
+    except Exception as ex:  # noqa: BLE001
+        _log_plain(f"FPL xP unavailable, nothing projected still to come: {ex}")
+        gw_xp = {}
     team_done, team_rem = {}, {}
     for f in fx:
         fin = bool(f.get("finished_provisional") or f.get("finished"))
@@ -18235,7 +18240,7 @@ def fpl_data():
         raw, lead = _fpl_live_points(pk["picks"], chip, live, done, etype)
         hits = int(eh.get("event_transfers_cost") or 0)
         gw_pts = raw - hits
-        # still to come: FPL's expected points for the players in the side whose games aren't over (x captaincy)
+        # still to come: our expected points (gw_xp) for the players in the side whose games aren't over (x captaincy)
         cm = 3 if chip == "3xc" else 2
         exp_left = 0.0
         to_play = 0
@@ -18246,7 +18251,7 @@ def fpl_data():
             if rem <= 0:
                 continue
             to_play += 1
-            ep = float(els.get(p["element"], {}).get("ep_this") or 0)
+            ep = float(gw_xp.get(p["element"]) or 0)
             got = float((live.get(p["element"]) or {}).get("total_points") or 0)
             m = cm if p.get("is_captain") else 1
             exp_left += max(ep - got, 0.15 * ep) * min(rem, 1.0) * m if got else ep * min(rem, 1.0) * m
@@ -18312,7 +18317,7 @@ def fpl_odds(d, sims=FPL_SIMS):
         tot = {}
         for m in ms:
             i = m["id"]
-            left_now = m["proj"] - m["total"]                 # this gameweek: FPL's expected points still to come
+            left_now = m["proj"] - m["total"]                 # this gameweek: our expected points still to come
             now_ = m["total"] + (left_now + rnd.gauss(0, max(2.0, 0.6 * left_now) if left_now > 0 else 0) if left_now > 0 else 0)
             form = mu[i] + rnd.gauss(0, 3.5)
             tot[i] = now_ + rem_gw * form + (rnd.gauss(0, sd * rem_gw ** 0.5) if rem_gw > 0 else 0)
@@ -18530,7 +18535,7 @@ def fpl_card_html(d, odds, rem_gw, mu, stamp, why):
             f"<div>{' · '.join(bits)} · 🏆 Win the league <b>{_fpl_pc(p1)}</b> · 🥄 Finish last <b>{_fpl_pc(pl)}</b> · "
             f"{rem_gw} gameweek{'s' if rem_gw != 1 else ''} left after this one{_fpl_proj_head(d)}</div></div>")
     livebar = ("<div class='fp-live'><b>🔴 LIVE · AS IT STANDS</b> GW points are live (captain, chips, auto-subs, hits); the order counts "
-               f"FPL's expected points for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} still to play</div>") if live_now else ""
+               f"our expected points (season projection + Onside Arena) for the {d['fx_left']} match{'es' if d['fx_left'] != 1 else ''} still to play</div>") if live_now else ""
 
     # ---- Rick's numbers
     lg_avg_season = {r["gw"]: r["lg_avg"] for r in j}
