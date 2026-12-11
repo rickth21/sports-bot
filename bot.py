@@ -3669,7 +3669,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
         po_t = _pc(po, k_now in ("in", "bye"), k_now == "out")
         ti_t = _pc(ti, False, k_now == "out")
         rows.append(f"<div class='rr2{' cut' if i == n_po else ''}{' byl' if i == n_bye and sport == 'nfl' else ''}{' dpl' if n_dp and i == len(order) - n_dp else ''}{rc}'><span class='k'>{i}</span>"
-                    f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}</span>{chip(r, po, i)}"
+                    f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}{_form_html(sport, r)}</span>{chip(r, po, i)}"
                     f"<span>{x['w']}-{x['l']}{'-' + str(x['t']) if x['t'] else ''}</span><span>{x['pf']:.0f}</span><span class='pa'>{x.get('pa', 0):.0f}</span>"
                     f"<span class='o'><span>{po_t}</span><div class='rb'><div style='width:{max(po, 1.5):.1f}%;"
                     f"background:linear-gradient(90deg,#d97757,#f2a77f)'></div></div>{mv}</span>"
@@ -3697,7 +3697,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
     sport_css = (f".hl{{position:relative!important;padding-right:96px!important;min-height:58px}}"
                  f".hl::after{{content:'{ball}';position:absolute;right:18px;top:50%;transform:translateY(-50%);"
                  f"font-size:60px;line-height:1;filter:drop-shadow(0 3px 8px rgba(0,0,0,.45))}}")
-    return _card("--a:#d97757;--h:#5b7bd5", body, extra_css=RACE_CSS + sport_css, width=1100)
+    return _card("--a:#d97757;--h:#5b7bd5", body, extra_css=RACE_CSS + FORM_CSS + sport_css, width=1100)
 
 
 def maybe_daily_race(st):
@@ -19978,6 +19978,48 @@ def nfl_prime_slot(slot, st, getctx, force=False):
         except Exception as ex:  # noqa: BLE001
             _log_plain(f"field goal check skipped: {ex}")
     return active
+
+
+# ---- recent form on the race card (11 Dec 2026). Rick: "recent form should show like W or L streaks ... make it clean
+#   and subtle". Last 5 finished results from Sleeper's own roster record (what the app shows, oldest → newest), as small
+#   muted tiles after the manager's name; a streak of 3+ adds a faint "W4" / "L3". The live week isn't counted until it's final.
+FORM_CSS = """
+.rr2 .m{display:flex!important;align-items:center;gap:14px;min-width:0}
+.fm{display:inline-flex!important;align-items:center;gap:4px;flex:none}
+.fm .f{display:inline-flex!important;align-items:center;justify-content:center;width:22px!important;height:22px!important;
+ border-radius:5px;font-size:16px!important;font-weight:800;letter-spacing:0!important;line-height:1!important;flex:none;opacity:.72}
+.fm .f.nw{opacity:1}
+.fm .f.w{background:rgba(62,207,142,.17);color:#74d9a7}
+.fm .f.l{background:rgba(255,107,107,.15);color:#ee9292}
+.fm .f.t{background:rgba(200,205,215,.12);color:#c3cad8}
+.fm .sk{margin-left:4px;font-size:16px!important;font-weight:700;color:#7d879b;letter-spacing:0!important}
+"""
+_FORM = {}
+
+
+def _form_seq(sport):
+    k = sport
+    if k not in _FORM or time.time() - _FORM[k][0] > 300:
+        lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+        _FORM[k] = (time.time(), {r["roster_id"]: str((r.get("metadata") or {}).get("record") or "")
+                                  for r in fetch_url(f"{SLEEPER}/league/{lid}/rosters") or []})
+    return _FORM[k][1]
+
+
+def _form_html(sport, rid, n=5):
+    try:
+        seq = re.sub(r"[^WLT]", "", (_form_seq(sport).get(int(rid)) or _form_seq(sport).get(rid) or "").upper())
+    except Exception as ex:  # noqa: BLE001
+        _log_plain(f"race form skipped: {ex}")
+        return ""
+    if not seq:
+        return ""
+    last = seq[-n:]
+    tiles = "".join(f"<span class='f {c.lower()}{' nw' if j == len(last) - 1 else ''}'>{c}</span>" for j, c in enumerate(last))
+    run = len(seq) - len(seq.rstrip(seq[-1]))
+    streak = f"<span class='sk'>{seq[-1]}{run}</span>" if run >= 3 and seq[-1] != "T" else ""
+    return f"<span class='fm' title='last {len(last)}, newest on the right'>{tiles}{streak}</span>"
+
 
 
 if __name__ == "__main__":
