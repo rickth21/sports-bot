@@ -19845,5 +19845,55 @@ def nfl_prime_slot(slot, st, getctx, force=False):
     return active
 
 
+# ============================ EVERY field goal in a prime-time game (11 Dec 2026)
+# Rick: "we scored a field goal but no post". Only clutch kicks (last minute of a one-score game, or OT) used to post.
+# Now every made field goal in a prime-time game gets the field-goal card; clutch / walk-off kicks keep their own
+# treatment. Config nfl.every_field_goal (default on).
+def post_fg_any(event, play, summary, ctx):
+    html_text, tag, kicker, yds, kt, mine, theirs = nfl_fg_html(event, play, summary, ctx["live"], ctx["ol"], ctx["base"])
+    q = (play.get("period") or {}).get("number", 0)
+    clk = (play.get("clock") or {}).get("displayValue", "")
+    if 1 <= q < 4:
+        html_text = html_text.replace(f"Q4 · {clk} LEFT", f"Q{q} · {clk} LEFT")
+    nick = kt["team"].get("name") or kt["team"]["abbreviation"]
+    state = (f"{nick} lead {mine}–{theirs}" if mine > theirs else f"all square at {mine}" if mine == theirs
+             else f"{nick} trail {mine}–{theirs}")
+    embed = {"author": AU_NFL(), "color": color(kt["team"].get("color")),
+             "title": f"{kicker} from {yds} — {state} · {'OT' if q > 4 else 'Q' + str(q)} {clk}"}
+    return _post_card(NFL_HOOK, html_text, f"🏈 FIELD GOAL {nick.upper()}", embed, "fg.png")
+
+
+_nfl_prime_slot_fgall = nfl_prime_slot
+
+
+def nfl_prime_slot(slot, st, getctx, force=False):
+    active = _nfl_prime_slot_fgall(slot, st, getctx, force)
+    if not (CONFIG.get("nfl") or {}).get("every_field_goal", True):
+        return active
+    for e in slot:
+        if e["status"]["type"]["state"] != "in":
+            continue
+        g = st["nfl"].setdefault(e["id"], {"date": e["date"][:10], "tds": [], "pending": {}})
+        try:
+            summary = fetch(f"football/nfl/summary?event={e['id']}")
+            for p in summary.get("scoringPlays") or []:
+                if (p.get("type") or {}).get("abbreviation") != "FG" or p["id"] in g["tds"] or clutch_fg(p, e):
+                    continue
+                _, d = play_detail(summary, p.get("id"))
+                wc = (d or {}).get("wallclock")
+                if wc and time.time() - _wallclock_ts(wc) > 600:
+                    g["tds"].append(p["id"])               # older than 10 minutes (bot restarted): don't post late
+                    continue
+                if not td_ready(summary, p, g.setdefault("seen", {}).setdefault(p["id"], time.time())):
+                    continue
+                ctx = getctx()
+                if ctx and post_fg_any(e, p, summary, ctx):
+                    g["tds"].append(p["id"])
+                    _log_plain(f"field goal {p['id']}: posted")
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"field goal check skipped: {ex}")
+    return active
+
+
 if __name__ == "__main__":
     main()
