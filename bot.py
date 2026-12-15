@@ -8015,7 +8015,7 @@ def wb_nfl_data(week, events, live=None, proj=None, people=None):
         sides[rid]["lp"] = _wb_live_names("nfl", lp)
     st_ = [e["status"]["type"]["state"] for e in events]
     kicks = sorted(parse_time(e["date"]) for e in events if e["status"]["type"]["state"] == "pre")
-    return {"sport": "nfl", "week": week, "pairs": live["pairs"], "sides": sides, "rosters": live["rosters"],
+    return {"sport": "nfl", "week": week, "pairs": live["pairs"], "sides": sides, "rosters": live["rosters"], "po": live.get("po"),
             "people": people, "games": len(events), "done": st_.count("post"), "live": st_.count("in"),
             "next_kick": kicks[0] if kicks else None}
 
@@ -8103,7 +8103,7 @@ def wb_nba_data(week, events_today=None, live=None, rows=None, people=None, day0
         sides[rid] = {"points": float(x["points"]), "proj": max(proj, float(x["points"])), "var": var,
                       "left": left, "on": on, "lp": _wb_live_names("nba", lp)}
     st_ = [e["status"]["type"]["state"] for e in events_today]
-    return {"sport": "nba", "week": week, "pairs": live["pairs"], "sides": sides, "rosters": live["rosters"],
+    return {"sport": "nba", "week": week, "pairs": live["pairs"], "sides": sides, "rosters": live["rosters"], "po": live.get("po"),
             "people": people, "live": st_.count("in"), "days_left": len(days),
             "games": sum(s["left"] for s in sides.values())}
 
@@ -8191,12 +8191,36 @@ def _wb_live_sub(data, s, base, small_name=False):
     return out
 
 
+WB_PO_CSS = """
+.wr .wn .sd,.byn .sd{display:inline-block;font-size:15px;font-weight:900;color:#ffd166;background:rgba(255,209,102,.14);
+ border-radius:6px;padding:1px 6px;margin-right:8px;vertical-align:3px;letter-spacing:.3px}
+.wtag.go{background:linear-gradient(90deg,#ff5f45,#ff9a3d);color:#1b0703}
+.wtag.ti{background:linear-gradient(90deg,#ffe08a,#f5b942);color:#1b1305}
+.wm{padding-bottom:6px}
+.wnx{border-top:1px solid rgba(255,255,255,.08);padding:9px 2px 4px;font-size:18px;font-weight:700;color:#aab3c5;text-align:center}
+.wnx b{color:#ffd166;font-weight:900}
+.wbyh{margin:20px 2px 8px;font-size:17px;font-weight:900;letter-spacing:2px;color:#9aa3b5}
+.wby{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.by{display:grid;grid-template-columns:46px minmax(0,1fr) auto;gap:12px;align-items:center;height:76px;padding:0 14px;
+ border-radius:14px;background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,209,102,.22)}
+.by .wav,.by img{width:46px;height:46px;border-radius:50%;object-fit:cover;background:#2a3246;display:flex;align-items:center;
+ justify-content:center;font-size:21px;font-weight:900;color:#cfd5e1}
+.byn{font-size:23px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bys{font-size:18px;font-weight:700;color:#aab3c5;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.byt{font-size:16px;font-weight:900;letter-spacing:1.5px;color:#cfd5e1;background:rgba(255,255,255,.08);padding:6px 11px;border-radius:8px}
+"""
+
+
 def wb_html(data, stamp=None):
     """The board card: 2 x 3 matchup tiles, each with points now, projected final, win chance and players left."""
     import html as H
     sport = data["sport"]
     state = _wb_state(data)
     people = data.get("people") or {}
+    po = data.get("po")
+    seeds = (po or {}).get("seeds") or {}
+    pgame = {frozenset((g["a"], g["b"])): g for g in (po or {}).get("games", [])}
+    pname = lambda r: (people.get(r) or {}).get("manager") or data["rosters"][r]["manager"]  # noqa: E731
     unit = "left"
     if sport == "nfl" and state == "pre":
         unit = "to play"
@@ -8215,7 +8239,7 @@ def wb_html(data, stamp=None):
                   else f"<div class='wav'>{H.escape(name[:1].upper())}</div>")
             if done:
                 cls = "won" if w > 50 else ("lost" if w < 50 else "fav")
-                pill = "WON" if w > 50 else ("LOST" if w < 50 else "TIE")
+                pill = "WON" if w > 50 else (("OUT" if po else "LOST") if w < 50 else "TIE")
             else:
                 cls = "fav" if w >= 50 else "dog"
                 shown = ">99" if 99.5 <= w < 100 else ("<1" if 0 < w <= 0.5 else f"{w:.0f}")
@@ -8224,6 +8248,10 @@ def wb_html(data, stamp=None):
             if done:
                 m = abs(s["points"] - other["points"])
                 sub = f"<span class='dn'>{'won' if w > 50 else 'lost' if w < 50 else 'tied'}{f' by {m:.1f}' if m else ''}</span>"
+                if po and w != 50:
+                    nn = (po.get("next_name") or "").lower().replace("semi-finals", "semis")
+                    sub = (f"<span class='lv'>through to the {nn} ✓</span>" if nn else "<span class='lv'>🏆 CHAMPION</span>") \
+                        if w > 50 else f"<span class='dn'>{'knocked out' if nn else 'runner-up'} · by {m:.1f}</span>"
             elif not s["left"]:
                 sub = "<span class='dn'>all played ✓</span>"
             else:
@@ -8231,12 +8259,13 @@ def wb_html(data, stamp=None):
                 if s["on"]:
                     sub = _wb_live_sub(data, s, sub, len(name) > 14)
             pj = f"{s['proj']:.1f}" if sport == "nfl" or done else f"{s['proj']:.0f}"
+            sdb = f"<span class='sd'>#{seeds[rid]}</span>" if rid in seeds else ""
             now_txt = "" if state == "pre" else f"<div class='wno'><i>now</i> {s['points']:.1f}</div>"
             if done:
                 pj, now_txt = f"{s['points']:.1f}", ""
             rows.append(
                 f"<div class='wr {cls}'>{av}<div style='min-width:0'><div class='wn{' s' if len(name) > 14 else ''}'>"
-                f"{H.escape(name)}</div><div class='ws'>{sub}</div></div>"
+                f"{sdb}{H.escape(name)}</div><div class='ws'>{sub}</div></div>"
                 f"<div class='wnum'><div class='wpj'>{pj}</div>{now_txt}</div><div class='wp'>{pill}</div></div>")
         tag, cls = "", ""
         fav = sa if wa > 50 else sb
@@ -8250,7 +8279,23 @@ def wb_html(data, stamp=None):
             tag = "<div class='wtag lk'>🔒 ALL BUT OVER</div>"
         elif state != "pre" and under_way and fav_trails <= -(15 if sport == "nfl" else 60):
             tag = "<div class='wtag cb'>⚡ COMEBACK ON</div>"
-        tiles.append(f"<div class='wm{cls}'>{tag}{rows[0]}{rows[1]}</div>")
+        elif po:
+            tag = ("<div class='wtag ti'>🏆 FOR THE TITLE</div>" if not po.get("next_name")
+                   else "<div class='wtag go'>⚔️ WIN OR GO HOME</div>")
+        foot = ""
+        g = pgame.get(frozenset((ra, rb)))
+        if g and g.get("next") and not done:
+            nx = g["next"]
+            rn = nx["round"].lower().replace("semi-finals", "semis")
+            if nx.get("vs") is not None:
+                foot = f"Winner meets <b>#{seeds.get(nx['vs'], '?')} {H.escape(pname(nx['vs']))}</b> in the {rn}"
+            elif nx.get("of"):
+                foot = f"Winner meets the {' v '.join('#' + str(seeds.get(r, '?')) for r in nx['of'])} winner in the {rn}"
+        elif g and not done and not po.get("next_name"):
+            foot = "Winner takes the crown 👑"
+        if foot:
+            foot = f"<div class='wnx'>{foot}</div>"
+        tiles.append(f"<div class='wm{cls}'>{tag}{rows[0]}{rows[1]}{foot}</div>")
     # headline + top-right status
     stamp = stamp or datetime.now(UK).strftime("%H:%M")
     if sport == "nfl":
@@ -8269,7 +8314,25 @@ def wb_html(data, stamp=None):
         else:
             h1 = (f"Week {data['week']} · " if state == "pre" else "") + \
                  f"{data['games']} starters to play · {dl} day{'s' if dl != 1 else ''} left"
-    if state == "final":
+    if po:
+        rname = po["name"].title().replace("Semi-Finals", "Semi-finals")
+        alive = 2 * len(po["games"]) + len(po.get("byes") or [])
+        k = data.get("next_kick")
+        if state == "final":
+            h1 = f"{rname} is in the books"
+        elif state == "pre":
+            h1 = ("Win or go home" if po.get("next_name") else "One game for the crown") + \
+                 (f" · kicks off {k.astimezone(UK):%A %H:%M}" if k and sport == "nfl" else "")
+        else:
+            h1 = ("Win or go home" if po.get("next_name") else "For the crown") + \
+                 (f" · {data['done']} of {data['games']} games done" if sport == "nfl" else "")
+    if po and state != "final":
+        nn = (po.get("next_name") or "").lower().replace("semi-finals", "semis")
+        h2 = (f"🎟️ <b>{alive}</b> teams left · <b>{len(po['games'])}</b> spot{'s' if len(po['games']) != 1 else ''} in the {nn}"
+              if nn else f"🏆 <b>{H.escape(pname(po['games'][0]['a']))}</b> v <b>{H.escape(pname(po['games'][0]['b']))}</b>")
+        if closest and 40 <= closest[0] <= 60:
+            h2 += " · 🔥 too close to call"
+    elif state == "final":
         h2 = "Final scores · winners in gold"
     elif closest:
         wa, ra, rb = closest
@@ -8291,14 +8354,33 @@ def wb_html(data, stamp=None):
     colh = ("<div class='wch'><span></span><span class='p'>" + ("FINAL" if state == "final" else "PROJECTED")
             + "</span><span class='w'>" + ("RESULT" if state == "final" else "WIN") + "</span></div>")
     title = f"{H.escape(league)} · WEEK {data['week']} MATCHUPS" if sport == "nfl" else f"{H.escape(league)} LEAGUE"
+    if po:
+        title = f"{H.escape(league)} · PLAYOFFS · {po['name']}" if sport == "nfl" else f"{H.escape(league)} PLAYOFFS"
+    byes = ""
+    if po and po.get("byes"):
+        cards = []
+        for x in po["byes"]:
+            r = x["r"]
+            pe = people.get(r) or {}
+            nm = pname(r)
+            av = (f"<img src='https://sleepercdn.com/avatars/thumbs/{H.escape(pe['avatar'])}'>" if pe.get("avatar")
+                  else f"<div class='wav'>{H.escape(nm[:1].upper())}</div>")
+            wait = (f"waits for the {' v '.join('#' + str(seeds.get(o, '?')) for o in x['of'])} winner"
+                    if x.get("of") else "straight into the semis")
+            cards.append(f"<div class='by'>{av}<div style='min-width:0'><div class='byn'><span class='sd'>#{seeds.get(r, '?')}</span>"
+                         f"{H.escape(nm)}</div><div class='bys'>{po['rec'].get(r, '')} · {wait}</div></div>"
+                         f"<div class='byt'>😴 BYE</div></div>")
+        byes = f"<div class='wbyh'>FIRST-ROUND BYE · RESTING UP</div><div class='wby'>{''.join(cards)}</div>"
     body = (f"<div class='top'><div class='lg'><img src='{logo}'>{title}</div>"
             f"<div class='pill'>{pill}</div></div>"
             f"<div class='wbh'><div class='h1'>{H.escape(h1)}</div><div class='h2'>{h2}</div></div>"
-            f"<div class='wbg'>{colh}{colh}{''.join(tiles)}</div>")
-    css = WB_CSS + "body,.card{width:1160px!important}.wbg .wch{margin-top:2px}"
+            f"<div class='wbg'>{colh}{colh if len(tiles) > 1 else ''}{''.join(tiles)}</div>{byes}")
+    css = WB_CSS + "body,.card{width:1160px!important}.wbg .wch{margin-top:2px}" + (WB_PO_CSS if po else "")
+    if po and len(tiles) == 1:
+        css += ".wbg{grid-template-columns:minmax(0,640px)!important;justify-content:center}"
     html_text = _card("--a:#ee6730;--h:#ffb347" if sport == "nba" else "--a:#1faa59;--h:#5b7bd5", body, None, css,
                       width=1160)
-    return _nba_theme(html_text, None, f"WEEK {data['week']} MATCHUPS") if sport == "nba" else html_text
+    return _nba_theme(html_text, None, po["name"] if po else f"WEEK {data['week']} MATCHUPS") if sport == "nba" else html_text
 
 
 def _wb_sig(data):
@@ -20031,6 +20113,140 @@ def rick_feed_tick(st):
     if not (CONFIG.get("rick_feed") or {}).get("enabled", True):
         return None
     return _rick_feed_tick_cfg(st)
+
+
+
+# ---- Playoff fixtures from Sleeper's winners bracket (15 Dec 2026). Rick: "playoff fixtures are wrong and you only need to
+#   show the 6 play off teams". Sleeper's /matchups keeps the regular-season pairings (matchup_id) in playoff weeks, so from
+#   the playoff start week every post's "pairs" are the title-bracket games of that round instead, and live["po"] says
+#   the round, seeds, byes and who each winner meets next. Consolation games are left out. config <sport>.bracket_pairs.
+
+def _po_round_names(rounds, byes):
+    names = {0: "CHAMPIONSHIP", 1: "SEMI-FINALS", 2: "WILD CARD ROUND" if byes else "QUARTER-FINALS"}
+    return lambda rd: names.get(rounds - rd, f"ROUND {rd}")
+
+
+def _po_bracket(sport, week):
+    if not (CONFIG.get(sport) or {}).get("bracket_pairs", True):
+        return None
+    lid = str(CONFIG[sport].get("sleeper_league_id") or "").strip()
+    if not lid or not week:
+        return None
+    lg = _wb_cached(("po_league", sport), 1800, lambda: fetch_url(f"{SLEEPER}/league/{lid}")) or {}
+    se = lg.get("settings") or {}
+    start = int(se.get("playoff_week_start") or 0)
+    if not start or int(week) < start:
+        return None
+    br = _wb_cached(("po_br", sport, int(week)), 300, lambda: fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2)) or []
+    main = [m for m in br if m.get("p") in (None, 1)]
+    if not main:
+        return None
+    rounds = max(int(m.get("r") or 0) for m in main)
+    k, rt = int(week) - start, int(se.get("playoff_round_type") or 0)
+    rd = k // 2 + 1 if rt == 2 else (min(k + 1, rounds) if rt == 1 else k + 1)
+    if rd > rounds:
+        return None
+    bym = {m["m"]: m for m in br}
+
+    def team(m, side):
+        if m.get(side):
+            return int(m[side])
+        fr = m.get(side + "_from") or {}
+        src = bym.get(fr.get("w") or fr.get("l"))
+        if src and src.get("w") is not None and src.get("l") is not None:
+            return int(src["w"] if "w" in fr else src["l"])
+        if src:                       # Sleeper hasn't settled it yet: the finished week's scores decide it
+            a, b = team(src, "t1"), team(src, "t2")
+            sw = start + (int(src.get("r") or 1) - 1) * (2 if rt == 2 else 1)
+            if a is not None and b is not None and sw < int(week):
+                pts = _wb_cached(("po_pts", sport, sw), 600, lambda: {int(m["roster_id"]): float(m.get("points") or 0)
+                                 for m in fetch_url(f"{SLEEPER}/league/{lid}/matchups/{sw}") or []})
+                pa, pb = pts.get(a, 0), pts.get(b, 0)
+                if pa or pb:
+                    hi, lo = (a, b) if pa >= pb else (b, a)
+                    return hi if "w" in fr else lo
+        return None
+
+    rosters = _wb_cached(("po_rosters", sport, int(week)), 600, lambda: fetch_url(f"{SLEEPER}/league/{lid}/rosters")) or []
+    rs = {int(r["roster_id"]): (r.get("settings") or {}) for r in rosters}
+    r1 = [m for m in main if int(m.get("r") or 0) == 1]
+    in_r1 = {t for m in r1 for t in (m.get("t1"), m.get("t2")) if t}
+    byes1 = [int(m["t1"]) for m in main if int(m.get("r") or 0) == 2 and m.get("t1") and m["t1"] not in in_r1]
+    field = sorted({int(t) for t in in_r1} | set(byes1),
+                   key=lambda r: (-int(rs.get(r, {}).get("wins") or 0), -int(rs.get(r, {}).get("ties") or 0),
+                                  -(float(rs.get(r, {}).get("fpts") or 0) + float(rs.get(r, {}).get("fpts_decimal") or 0) / 100)))
+    seeds = {r: i + 1 for i, r in enumerate(field)}
+    rec = {r: f"{int(rs.get(r, {}).get('wins') or 0)}-{int(rs.get(r, {}).get('losses') or 0)}"
+              + (f"-{int(rs[r]['ties'])}" if int(rs.get(r, {}).get("ties") or 0) else "") for r in field}
+    name = _po_round_names(rounds, bool(byes1))
+    sd = lambda r: f"#{seeds.get(r, '?')}"  # noqa: E731
+
+    def feeds(mid):          # the next title-path game the winner of match mid goes to, and the side it fills
+        for n in main:
+            for side in ("t1", "t2"):
+                if (n.get(side + "_from") or {}).get("w") == mid:
+                    return n, ("t2" if side == "t1" else "t1")
+        return None, None
+
+    games = []
+    for m in sorted((m for m in main if int(m.get("r") or 0) == rd), key=lambda m: m["m"]):
+        a, b = team(m, "t1"), team(m, "t2")
+        if a is None or b is None:
+            log(f"{sport} playoffs: match {m['m']} not set yet, left off")
+            continue
+        a, b = sorted((a, b), key=lambda r: seeds.get(r, 99))          # better seed first
+        n, other = feeds(m["m"])
+        nxt = None
+        if n is not None:
+            o = team(n, other)
+            if o is not None:
+                nxt = {"vs": o, "round": name(rd + 1)}
+            else:
+                src = bym.get((n.get(other + "_from") or {}).get("w"))
+                pair = sorted((team(src, "t1"), team(src, "t2")), key=lambda r: seeds.get(r, 99)) if src else []
+                nxt = {"vs": None, "round": name(rd + 1), "of": [r for r in pair if r]}
+        games.append({"m": m["m"], "a": a, "b": b, "next": nxt, "won": m.get("w"), "lost": m.get("l")})
+    byes = []
+    if rd == 1:
+        for r in byes1:
+            n = next((x for x in main if int(x.get("r") or 0) == 2 and x.get("t1") == r), None)
+            src = bym.get(((n or {}).get("t2_from") or {}).get("w"))
+            pair = sorted((src.get("t1"), src.get("t2")), key=lambda x: seeds.get(x, 99)) if src else []
+            byes.append({"r": r, "of": [int(x) for x in pair if x]})
+        byes.sort(key=lambda x: seeds.get(x["r"], 99))
+    if not games:
+        return None
+    return {"round": rd, "rounds": rounds, "name": name(rd), "next_name": name(rd + 1) if rd < rounds else None,
+            "games": games, "byes": byes, "seeds": seeds, "rec": rec, "teams": len(field)}
+
+
+def _po_started(sport, week):
+    try:
+        lid = str(CONFIG[sport].get("sleeper_league_id") or "").strip()
+        lg = _wb_cached(("po_league", sport), 1800, lambda: fetch_url(f"{SLEEPER}/league/{lid}")) or {}
+        start = int((lg.get("settings") or {}).get("playoff_week_start") or 0)
+        return bool((CONFIG.get(sport) or {}).get("bracket_pairs", True) and start and int(week) >= start)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_league_live_po = league_live
+
+
+def league_live(sport="nfl", week=None):
+    live = _league_live_po(sport, week)
+    if live and live.get("week"):
+        try:
+            po = _po_bracket(sport, live["week"])
+        except Exception as ex:  # noqa: BLE001
+            po = None
+            log(f"{sport} playoff bracket unavailable: {ex}")
+        if po:
+            live["pairs"] = [[g["a"], g["b"]] for g in po["games"] if g["a"] in live["rosters"] and g["b"] in live["rosters"]]
+            live["po"] = po
+        elif _po_started(sport, live["week"]):
+            live["pairs"] = []        # playoff weeks never fall back to the regular-season pairings
+    return live
 
 
 
