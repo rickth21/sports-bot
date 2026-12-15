@@ -182,5 +182,6 @@
   },
   "daily_report": {
     "hour_uk": 8
-  }
+  },
+  "rick_feed": {"enabled": false}
 }

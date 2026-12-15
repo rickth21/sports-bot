@@ -20022,5 +20022,17 @@ def _form_html(sport, rid, n=5):
 
 
 
+# ---- #rick-only feed switch (15 Dec 2026). Rick: "turn off donald in rick-only". config.json rick_feed.enabled = false stops
+#   everything the feed posts there: live matchup boards, play alerts, the Chumps race card, the on/off replies.
+_rick_feed_tick_cfg = rick_feed_tick
+
+
+def rick_feed_tick(st):
+    if not (CONFIG.get("rick_feed") or {}).get("enabled", True):
+        return None
+    return _rick_feed_tick_cfg(st)
+
+
+
 if __name__ == "__main__":
     main()
