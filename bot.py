@@ -3669,7 +3669,7 @@ def playoff_race_html(ctx, prev, title_date, sport="nfl"):
         po_t = _pc(po, k_now in ("in", "bye"), k_now == "out")
         ti_t = _pc(ti, False, k_now == "out")
         rows.append(f"<div class='rr2{' cut' if i == n_po else ''}{' byl' if i == n_bye and sport == 'nfl' else ''}{' dpl' if n_dp and i == len(order) - n_dp else ''}{rc}'><span class='k'>{i}</span>"
-                    f"<span class='m'>{H.escape(live['rosters'][r]['manager'])}{_form_html(sport, r)}</span>{chip(r, po, i)}"
+                    f"<span class='m'><span class='mn'>{H.escape(live['rosters'][r]['manager'])}</span>{_form_html(sport, r)}</span>{chip(r, po, i)}"
                     f"<span>{x['w']}-{x['l']}{'-' + str(x['t']) if x['t'] else ''}</span><span>{x['pf']:.0f}</span><span class='pa'>{x.get('pa', 0):.0f}</span>"
                     f"<span class='o'><span>{po_t}</span><div class='rb'><div style='width:{max(po, 1.5):.1f}%;"
                     f"background:linear-gradient(90deg,#d97757,#f2a77f)'></div></div>{mv}</span>"
@@ -20066,15 +20066,17 @@ def nfl_prime_slot(slot, st, getctx, force=False):
 #   and subtle". Last 5 finished results from Sleeper's own roster record (what the app shows, oldest → newest), as small
 #   muted tiles after the manager's name; a streak of 3+ adds a faint "W4" / "L3". The live week isn't counted until it's final.
 FORM_CSS = """
-.rr2 .m{display:flex!important;align-items:center;gap:14px;min-width:0}
-.fm{display:inline-flex!important;align-items:center;gap:4px;flex:none}
-.fm .f{display:inline-flex!important;align-items:center;justify-content:center;width:22px!important;height:22px!important;
- border-radius:5px;font-size:16px!important;font-weight:800;letter-spacing:0!important;line-height:1!important;flex:none;opacity:.72}
+.rr2:not(.h){height:60px!important}
+.rr2 .m{display:flex!important;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;min-width:0;line-height:1.05!important;overflow:hidden!important}
+.rr2 .m .mn{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fm{display:inline-flex!important;align-items:center;gap:3px;flex:none}
+.fm .f{display:inline-flex!important;align-items:center;justify-content:center;width:19px!important;height:19px!important;
+ border-radius:4px;font-size:16px!important;font-weight:800;letter-spacing:0!important;line-height:1!important;flex:none;opacity:.72}
 .fm .f.nw{opacity:1}
 .fm .f.w{background:rgba(62,207,142,.17);color:#74d9a7}
 .fm .f.l{background:rgba(255,107,107,.15);color:#ee9292}
 .fm .f.t{background:rgba(200,205,215,.12);color:#c3cad8}
-.fm .sk{margin-left:4px;font-size:16px!important;font-weight:700;color:#7d879b;letter-spacing:0!important}
+.fm .sk{margin-left:5px;font-size:16px!important;font-weight:700;color:#7d879b;letter-spacing:0!important}
 """
 _FORM = {}
 
@@ -20404,12 +20406,18 @@ def playoff_tracker_html(ctx, title_date, sport="nfl"):
     bracket = (f"<div class='pthr' style='{gt}'>{''.join(heads)}</div>"
                f"<div class='ptb' style='{gt}'>{''.join(cols)}</div>")
 
-    # title odds: the teams still alive
+    # title odds: the teams still alive (the same bracket simulation as the 3pm daily post, so the two always agree)
+    try:
+        simt = {r: v["title"] * 100 for r, v in _pd_title_odds().items()}
+    except Exception as ex:  # noqa: BLE001
+        log(f"tracker title odds from the race sim instead: {ex}")
+        simt = {}
+    tval = lambda r: simt[r] if r in simt else float((ol.get(r) or {}).get("title") or 0)  # noqa: E731
     alive = [r for r in seeds if r not in lost]
-    alive.sort(key=lambda r: -float((ol.get(r) or {}).get("title") or 0))
+    alive.sort(key=lambda r: -tval(r))
     odds = []
     for r in alive:
-        ti = float((ol.get(r) or {}).get("title") or 0)
+        ti = tval(r)
         tt = ">99%" if 99.5 <= ti < 100 else ("<1%" if 0 < ti < 0.5 else f"{ti:.0f}%")
         by = "<span class='by'>😴 BYE</span>" if any(x["r"] == r for x in po.get("byes") or []) and po["round"] == 1 else ""
         odds.append(f"<div class='ro'><div class='nm'>{sd(r)}<span class='x'>{H.escape(nm(r))}</span>{by}</div>"
@@ -20499,12 +20507,17 @@ def _pt_embed(ctx):
     seeds = po["seeds"]
     nm = lambda r: live["rosters"][r]["manager"]  # noqa: E731
     alive = [r for r in seeds if r not in set(po.get("out") or [])]
-    fav = max(alive, key=lambda r: float((ol.get(r) or {}).get("title") or 0)) if alive else None
+    try:
+        simt = {r: v["title"] * 100 for r, v in _pd_title_odds().items()}
+    except Exception:  # noqa: BLE001
+        simt = {}
+    tval = lambda r: simt[r] if r in simt else float((ol.get(r) or {}).get("title") or 0)  # noqa: E731
+    fav = max(alive, key=tval) if alive else None
     nn = (po.get("next_name") or "").lower().replace("semi-finals", "semis")
     title = (f"{po['name'].title().replace('Semi-Finals', 'Semi-finals')}: {2 * len(po['games'])} teams, "
              f"{len(po['games'])} ticket{'s' if len(po['games']) != 1 else ''} to the {nn}") if nn else \
         f"Championship week: {nm(po['games'][0]['a'])} v {nm(po['games'][0]['b'])}"
-    desc = f"🏆 Title favourite: **{nm(fav)}** {float(ol[fav]['title']):.0f}%" if fav and fav in ol else ""
+    desc = f"🏆 Title favourite: **{nm(fav)}** {tval(fav):.0f}%" if fav else ""
     if po.get("byes") and po["round"] == 1:
         desc += " · 😴 " + " & ".join(f"#{seeds[x['r']]} {nm(x['r'])}" for x in po["byes"]) + " rest up"
     return {"author": AU_NFL(), "color": 0xFF7A3D, "title": title, "description": desc}
@@ -20543,6 +20556,655 @@ def _post_card(hook, html_text, content, *a, **k):
     if isinstance(content, str) and "PLAYOFFS · " in html_text and "THE ROAD TO THE TITLE" in html_text:
         content = content.replace("📈 **PLAYOFF RACE**", "🏆 **PLAYOFF TRACKER**").replace("📈 **PLAYOFF ODDS**", "🏆 **PLAYOFF TRACKER**")
     return _post_card_pt(hook, html_text, content, *a, **k)
+
+
+
+# ---- Daily playoff hype post, 15:00 UK every day of the playoffs (18 Dec 2026). Rick: "hype up good players or projections
+#   ... easiest route to the final, basically loads of fun things and make at least 1 play off post per day ... post it at
+#   3pm uk time each day". A different theme each day (round results on the Tuesday after a round, then a champion card),
+#   all built from Sleeper: season scores, this week's projections and a bracket simulation. config nfl.playoff_daily.
+
+import random as _pd_random
+import statistics as _pd_stats
+
+PD_HOUR = 15
+PD_THEMES = {0: "road", 1: "results", 2: "road", 3: "tape", 4: "heat", 5: "watch", 6: "numbers"}   # Mon..Sun
+
+
+def _pd_lid(sport="nfl"):
+    return str(CONFIG[sport].get("sleeper_league_id") or "").strip()
+
+
+def _pd_settings(sport="nfl"):
+    lid = _pd_lid(sport)
+    return (_wb_cached(("po_league", sport), 1800, lambda: fetch_url(f"{SLEEPER}/league/{lid}")) or {}).get("settings") or {}
+
+
+def _pd_week_mus(sport, w, ttl):
+    lid = _pd_lid(sport)
+    return _wb_cached(("pd_mus", sport, w), ttl, lambda: fetch_url(f"{SLEEPER}/league/{lid}/matchups/{w}") or [])
+
+
+def _pd_hist(sport, upto):
+    """{week: {roster: {"pts", "mid", "pp", "starters"}}} for weeks 1..upto (past weeks cached for 6 hours)."""
+    out = {}
+    for w in range(1, upto + 1):
+        mus = _pd_week_mus(sport, w, 6 * 3600 if w < upto else 300)
+        out[w] = {int(m["roster_id"]): {"pts": float(m.get("points") or 0), "mid": m.get("matchup_id"),
+                                       "pp": m.get("players_points") or {},
+                                       "starters": [p for p in (m.get("starters") or []) if p and p != "0"]} for m in mus}
+    return out
+
+
+def _pd_ctx(sport="nfl"):
+    """Everything the daily themes need, or None outside the playoffs."""
+    se = _pd_settings(sport)
+    start = int(se.get("playoff_week_start") or 0)
+    sw = int((fetch_url(f"{SLEEPER}/state/{sport}") or {}).get("week") or 0)
+    if not start or sw < start:
+        return None
+    lid = _pd_lid(sport)
+    br = fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2) or []
+    main = [m for m in br if m.get("p") in (None, 1)]
+    if not main:
+        return None
+    rounds = max(int(m.get("r") or 0) for m in main)
+    live = league_live(sport, min(sw, start + rounds - 1))
+    po = (live or {}).get("po")
+    hist = _pd_hist(sport, min(sw, start + rounds - 1))
+    rosters = {int(r["roster_id"]): r for r in fetch_url(f"{SLEEPER}/league/{lid}/rosters") or []}
+    people = _wb_people(sport)
+    names = {r: (people.get(r) or {}).get("manager") or (live or {}).get("rosters", {}).get(r, {}).get("manager") or str(r)
+             for r in rosters}
+    # seeds, as the bracket shows them
+    r1 = [m for m in main if int(m.get("r") or 0) == 1]
+    in_r1 = {int(t) for m in r1 for t in (m.get("t1"), m.get("t2")) if t}
+    byes = [int(m["t1"]) for m in main if int(m.get("r") or 0) == 2 and m.get("t1") and int(m["t1"]) not in in_r1]
+    def rk(r):
+        s = rosters.get(r, {}).get("settings") or {}
+        return (-int(s.get("wins") or 0), -int(s.get("ties") or 0), -(float(s.get("fpts") or 0) + float(s.get("fpts_decimal") or 0) / 100))
+    field = sorted(in_r1 | set(byes), key=rk)
+    seeds = {r: i + 1 for i, r in enumerate(field)}
+    reg = {w: v for w, v in hist.items() if w < start}
+    return {"sport": sport, "start": start, "week": sw, "rounds": rounds, "main": main, "br": br, "live": live, "po": po,
+            "hist": hist, "reg": reg, "rosters": rosters, "names": names, "seeds": seeds, "field": field, "byes": byes,
+            "people": people}
+
+
+def _pd_strength(c, r):
+    """Expected weekly score and spread: recent form (last 6 weeks played) with the season's spread."""
+    pts = [c["hist"][w][r]["pts"] for w in sorted(c["hist"]) if r in c["hist"][w] and c["hist"][w][r]["pts"] > 0
+           and w < c["week"]]
+    if not pts:
+        return 120.0, 30.0
+    league = [v["pts"] for w in c["reg"] for v in c["reg"][w].values() if v["pts"] > 0]
+    lg = sum(league) / len(league) if league else sum(pts) / len(pts)
+    form = 0.5 * sum(pts[-6:]) / len(pts[-6:]) + 0.5 * sum(pts) / len(pts)
+    mean = 0.75 * form + 0.25 * lg                        # fantasy weeks regress hard: never trust a hot streak fully
+    sd = _pd_stats.pstdev(pts) if len(pts) > 2 else 28.0
+    return mean, max(26.0, sd)
+
+
+def _pd_round_week(c, rd):
+    return c["start"] + rd - 1
+
+
+def _pd_sim(c, n=20000):
+    """Monte Carlo of the title bracket. Settled games stay settled; this week's games use the live win chance;
+    later rounds draw each team's score from recent form. Returns {roster: {"r2", "final", "title"}} probabilities."""
+    main = sorted(c["main"], key=lambda m: (int(m.get("r") or 0), m["m"]))
+    bym = {m["m"]: m for m in c["br"]}
+    cur_win = {}
+    po = c.get("po")
+    if po and c.get("live"):
+        evs = _wb_nfl_events(int(c["live"]["week"]))
+        d = wb_nfl_data(int(c["live"]["week"]), evs, live=c["live"]) or {}
+        sides = d.get("sides") or {}
+        for g in po["games"]:
+            if g["a"] in sides and g["b"] in sides:
+                cur_win[frozenset((g["a"], g["b"]))] = (g["a"], _wb_win(sides[g["a"]], sides[g["b"]]) / 100)
+    stren = {r: _pd_strength(c, r) for r in c["field"]}
+    rng = _pd_random.Random(int(datetime.now(UK).strftime("%Y%m%d")))
+    cnt = {r: {"r2": 0, "final": 0, "title": 0} for r in c["field"]}
+    rounds = c["rounds"]
+    for _ in range(n):
+        res = {}
+        for m in main:
+            def side(sd_):
+                if m.get(sd_):
+                    return int(m[sd_])
+                fr = m.get(sd_ + "_from") or {}
+                src = fr.get("w") or fr.get("l")
+                if src not in res:
+                    return None
+                return res[src][0] if "w" in fr else res[src][1]
+            a, b = side("t1"), side("t2")
+            if a is None or b is None:
+                continue
+            if m.get("w") is not None:
+                w = int(m["w"])
+            elif frozenset((a, b)) in cur_win:
+                fa, p = cur_win[frozenset((a, b))]
+                w = fa if rng.random() < p else (b if fa == a else a)
+            else:
+                (ma, sa), (mb, sb) = stren[a], stren[b]
+                w = a if rng.gauss(ma, sa) >= rng.gauss(mb, sb) else b
+            res[m["m"]] = (w, b if w == a else a)
+            rd = int(m.get("r") or 0)
+            if rd == rounds - 1:
+                cnt[w]["final"] += 1
+            if rd == rounds:
+                cnt[w]["title"] += 1
+            if rd == 1:
+                cnt[w]["r2"] += 1
+        for r in c["byes"]:
+            cnt[r]["r2"] += 1
+    return {r: {k: v / n for k, v in x.items()} for r, x in cnt.items()}
+
+
+def _pd_out(c):
+    return {int(m["l"]) for m in c["main"] if m.get("l") is not None}
+
+
+def _pd_h2h(c, a, b):
+    """Regular-season meetings: [(week, a pts, b pts)]."""
+    out = []
+    for w, v in sorted(c["reg"].items()):
+        if a in v and b in v and v[a]["mid"] and v[a]["mid"] == v[b]["mid"]:
+            out.append((w, v[a]["pts"], v[b]["pts"]))
+    return out
+
+
+def _pd_pname(players, pid):
+    p = players.get(pid) or {}
+    n = p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip() or str(pid)
+    return n, (p.get("position") or "").upper()[:3], (p.get("team") or "")
+
+
+PD_CSS = """
+.pdk{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:6px}
+.pdt{background:rgba(255,255,255,.055);border-radius:14px;padding:14px 16px;position:relative;min-width:0}
+.pdt .k{font-size:16px;font-weight:900;letter-spacing:1.4px;color:#9aa3b5}
+.pdt .v{font-size:40px;font-weight:900;color:#ffd166;letter-spacing:-.5px;line-height:1.1;margin-top:6px;font-variant-numeric:tabular-nums}
+.pdt .v small{font-size:20px;color:#cfd5e1;font-weight:800;margin-left:6px;white-space:nowrap}
+.pdt .w{font-size:20px;font-weight:800;color:#e6e9ef;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdt .w i{font-style:normal;color:#9aa3b5;font-weight:700}
+.pdt.gd{box-shadow:inset 0 0 0 2px rgba(255,209,102,.6);background:rgba(255,209,102,.07)}
+.pdt.gr{box-shadow:inset 0 0 0 2px rgba(75,227,142,.55)}.pdt.rd{box-shadow:inset 0 0 0 2px rgba(255,107,107,.5)}
+.pdr{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.35fr) 190px 96px;gap:14px;align-items:center;height:58px;padding:0 4px}
+.pdr+.pdr{border-top:1px solid rgba(255,255,255,.07)}
+.pdr.h{height:30px;font-size:16px;font-weight:900;letter-spacing:1.4px;color:#9aa3b5}
+.pdr .nm{font-size:22px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pdr .nx{font-size:18px;font-weight:700;color:#aab3c5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pdr .nx b{color:#fff}
+.pdr .pc{font-size:24px;font-weight:900;text-align:right;color:#ffd166;font-variant-numeric:tabular-nums}
+.pdb{display:grid;grid-template-columns:52px 1fr;gap:8px;align-items:center;font-size:19px;font-weight:900}
+.pdb .bar{height:12px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden}
+.pdb .bar div{height:100%;border-radius:6px;background:linear-gradient(90deg,#d97757,#f2a77f)}
+.sd2{display:inline-block;font-size:15px;font-weight:900;color:#ffd166;background:rgba(255,209,102,.14);border-radius:6px;padding:1px 6px;margin-right:8px;vertical-align:3px}
+.tp{background:rgba(255,255,255,.05);border-radius:16px;padding:12px 18px 10px;margin-top:8px;position:relative}
+.tp .vs{display:grid;grid-template-columns:1fr 260px 1fr;align-items:center;gap:10px;margin-bottom:6px}
+.tp .vs .a,.tp .vs .b{font-size:30px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp .vs .b{text-align:right}.tp .vs .c{text-align:center;font-size:18px;font-weight:900;letter-spacing:2px;color:#ff9a3d}
+.tp .row{display:grid;grid-template-columns:1fr 260px 1fr;align-items:center;gap:10px;height:38px;border-top:1px solid rgba(255,255,255,.06)}
+.tp .row span{font-size:21px;font-weight:800;color:#e6e9ef;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp .row span:nth-child(2){text-align:center;font-size:16px;font-weight:900;letter-spacing:1.4px;color:#9aa3b5}
+.tp .row span:nth-child(3){text-align:right}
+.tp .row .bt{color:#5ef08f}
+.tp .xf{margin-top:6px;font-size:19px;font-weight:700;color:#cfd5e1;text-align:center}.tp .xf b{color:#ffd166}
+.pdc{text-align:center;padding:26px 0 8px}
+.pdc .cr{font-size:96px;line-height:1}
+.pdc .cn{font-size:64px;font-weight:900;letter-spacing:-1px;margin-top:6px;background:linear-gradient(90deg,#ffe08a,#f5b942);
+ -webkit-background-clip:text;color:transparent}
+.pdc .cs{font-size:24px;font-weight:800;color:#cfd5e1;margin-top:4px}
+"""
+
+
+def _pd_card(c, kicker, h1, h2, inner, pill_txt="PLAYOFF DAILY"):
+    import html as H
+    league = CONFIG[c["sport"]].get("league_name", "League").upper()
+    today = datetime.now(UK).strftime("%a %-d %b").upper()
+    body = (f"<div class='top'><div class='lg'><img src='{NFL_LOGO}'>{H.escape(league)} · PLAYOFFS · {H.escape(kicker)} · {today}</div>"
+            f"<div class='pill'><span class='lv2 p'>{pill_txt}</span>3PM</div></div>"
+            f"<div class='pth'><div class='h1'>{h1}</div><div class='h2'>{h2}</div></div>{inner}")
+    return _card("--a:#ff7a3d;--h:#ffd166", body, None, WB_CSS + PT_CSS + PD_CSS + "body,.card{width:1260px!important}", width=1260)
+
+
+def _pd_sd(c, r):
+    return f"<span class='sd2'>#{c['seeds'].get(r, '?')}</span>"
+
+
+def _pd_alive(c):
+    out = _pd_out(c)
+    return [r for r in c["field"] if r not in out]
+
+
+# ---------- theme: the road to the final (easiest route, odds)
+def _pd_theme_road(c):
+    import html as H
+    sim = _pd_sim(c)
+    alive = _pd_alive(c)
+    stren = {r: _pd_strength(c, r)[0] for r in c["field"]}
+    po = c.get("po") or {}
+    nm = lambda r: H.escape(c["names"][r])  # noqa: E731
+    # who each team has to get past: this round's opponent (if playing), then the likeliest opponents after
+    nxt = {}
+    for g in po.get("games") or []:
+        nxt[g["a"]], nxt[g["b"]] = g["b"], g["a"]
+    rows, diff = [], {}
+    for r in alive:
+        steps = []
+        if r in nxt:
+            steps.append(f"v {_pd_sd(c, nxt[r])}<b>{nm(nxt[r])}</b> now")
+        elif any(x["r"] == r for x in po.get("byes") or []) and po.get("round") == 1:
+            b = next(x for x in po["byes"] if x["r"] == r)
+            steps.append(f"😴 bye, then the {' / '.join('#' + str(c['seeds'][o]) for o in b['of'])} winner")
+        opp = [nxt[r]] if r in nxt else [o for x in po.get("byes") or [] if x["r"] == r for o in x["of"]]
+        diff[r] = sum(stren[o] for o in opp) / len(opp) if opp else 0
+        rows.append((r, " · ".join(steps) or "waiting", sim.get(r, {})))
+    rows.sort(key=lambda x: -x[2].get("title", 0))
+    html_rows = ["<div class='pdr h'><span>TEAM</span><span>THE ROAD</span><span>REACH THE FINAL</span><span style='text-align:right'>TITLE</span></div>"]
+    for r, road, s in rows:
+        pf, pt = s.get("final", 0) * 100, s.get("title", 0) * 100
+        html_rows.append(f"<div class='pdr'><div class='nm'>{_pd_sd(c, r)}{nm(r)}</div><div class='nx'>{road}</div>"
+                         f"<div class='pdb'><span>{pf:.0f}%</span><div class='bar'><div style='width:{max(pf, 2):.0f}%'></div></div></div>"
+                         f"<div class='pc'>{pt:.0f}%</div></div>")
+    easy = min((r for r in alive if diff.get(r)), key=lambda r: diff[r], default=None)
+    hard = max((r for r in alive if diff.get(r)), key=lambda r: diff[r], default=None)
+    long_ = min(alive, key=lambda r: sim.get(r, {}).get("title", 0))
+    fav = max(alive, key=lambda r: sim.get(r, {}).get("title", 0))
+    tiles = []
+    if easy:
+        tiles.append(f"<div class='pdt gr'><div class='k'>🟢 EASIEST ROAD</div><div class='v'>{diff[easy]:.0f}<small>pts/wk to beat</small></div>"
+                     f"<div class='w'>{_pd_sd(c, easy)}{nm(easy)}</div></div>")
+    if hard and hard != easy:
+        tiles.append(f"<div class='pdt rd'><div class='k'>🧗 TOUGHEST ROAD</div><div class='v'>{diff[hard]:.0f}<small>pts/wk to beat</small></div>"
+                     f"<div class='w'>{_pd_sd(c, hard)}{nm(hard)}</div></div>")
+    tiles.append(f"<div class='pdt gd'><div class='k'>🎲 LONG SHOT STILL ALIVE</div><div class='v'>{sim[long_]['title'] * 100:.0f}%<small>title chance</small></div>"
+                 f"<div class='w'>{_pd_sd(c, long_)}{nm(long_)}</div></div>")
+    inner = (f"<div class='pdk'>{''.join(tiles)}</div><div class='pts'>🛣️ EVERY ROAD TO THE TITLE · 20,000 SIMULATED PLAYOFFS</div>"
+             f"<div class='pto'>{''.join(html_rows)}</div>")
+    h1 = f"🛣️ The road to the final"
+    h2 = f"🏆 Favourite: <b>{nm(fav)}</b> {sim[fav]['title'] * 100:.0f}%"
+    emb = {"title": f"Road to the final: {c['names'][fav]} favourite at {sim[fav]['title'] * 100:.0f}%",
+           "description": (f"🟢 Easiest road: **{c['names'][easy]}** · " if easy else "") + f"🎲 Long shot: **{c['names'][long_]}** {sim[long_]['title'] * 100:.0f}%"}
+    return _pd_card(c, "ROAD TO THE FINAL", h1, h2, inner), emb
+
+
+# ---------- theme: tale of the tape (this round's games)
+def _pd_theme_tape(c):
+    import html as H
+    po = c.get("po")
+    if not po:
+        return None
+    week = int(c["live"]["week"])
+    evs = _wb_nfl_events(week)
+    d = wb_nfl_data(week, evs, live=c["live"]) or {}
+    sides = d.get("sides") or {}
+    players = sleeper_players("nfl")
+    proj = _wb_cached(("nflproj", week), 1800, lambda: _nfl_proj_fetch(week))
+    nm = lambda r: H.escape(c["names"][r])  # noqa: E731
+    panels = []
+    for g in po["games"]:
+        a, b = g["a"], g["b"]
+        def st(r):
+            sets = c["rosters"][r].get("settings") or {}
+            pts = [c["reg"][w][r]["pts"] for w in c["reg"] if r in c["reg"][w]]
+            last3 = [c["hist"][w][r]["pts"] for w in sorted(c["hist"]) if w < week and r in c["hist"][w]][-3:]
+            star = max((p for p in (c["live"]["rosters"][r].get("starters") or [])), key=lambda p: float(proj.get(p) or 0), default=None)
+            return {"rec": f"{sets.get('wins', 0)}-{sets.get('losses', 0)}", "avg": sum(pts) / len(pts) if pts else 0,
+                    "l3": sum(last3) / len(last3) if last3 else 0, "best": max(pts) if pts else 0,
+                    "proj": (sides.get(r) or {}).get("proj", 0), "star": star}
+        A, B = st(a), st(b)
+        wa = _wb_win(sides[a], sides[b]) if a in sides and b in sides else 50
+        h2h = _pd_h2h(c, a, b)
+        def cmp(lbl, va, vb, fmt="{:.1f}", hi=True):
+            ca = " class='bt'" if (va > vb) == hi and va != vb else ""
+            cb = " class='bt'" if (vb > va) == hi and va != vb else ""
+            return f"<div class='row'><span{ca}>{fmt.format(va)}</span><span>{lbl}</span><span{cb}>{fmt.format(vb)}</span></div>"
+        rows = [f"<div class='row'><span>{A['rec']}</span><span>RECORD</span><span>{B['rec']}</span></div>",
+                cmp("POINTS / WEEK", A["avg"], B["avg"]), cmp("LAST 3 WEEKS", A["l3"], B["l3"]), cmp("BEST WEEK", A["best"], B["best"]),
+                cmp("PROJECTED", A["proj"], B["proj"]), cmp("WIN CHANCE", wa, 100 - wa, "{:.0f}%")]
+        if h2h:
+            wins_a = sum(1 for _, x, y in h2h if x > y)
+            last = h2h[-1]
+            rows.append(f"<div class='row'><span>{wins_a} win{'s' if wins_a != 1 else ''}</span><span>HEAD TO HEAD</span>"
+                        f"<span>{len(h2h) - wins_a} win{'s' if len(h2h) - wins_a != 1 else ''}</span></div>")
+        sa = _pd_pname(players, A["star"])[0] if A["star"] else "—"
+        sb = _pd_pname(players, B["star"])[0] if B["star"] else "—"
+        rows.append(f"<div class='row'><span>⭐ {H.escape(sa)}</span><span>STAR MAN</span><span>{H.escape(sb)} ⭐</span></div>")
+        xf = ""
+        if h2h:
+            w_, x, y = h2h[-1]
+            winner = a if x > y else b
+            xf = f"Last time, week {w_}: <b>{nm(winner)}</b> won {max(x, y):.1f}–{min(x, y):.1f}" + (" · revenge on the cards? 👀" if (winner == a) != (wa >= 50) else "")
+        else:
+            xf = "First meeting of the season 👀"
+        tag = "<div class='tag q'>🔥 TOO CLOSE TO CALL</div>" if 40 <= wa <= 60 else "<div class='tag'>⚔️ WIN OR GO HOME</div>"
+        panels.append(f"<div class='tp pm' style='padding-top:18px'>{tag}<div class='vs'><div class='a'>{_pd_sd(c, a)}{nm(a)}</div>"
+                      f"<div class='c'>TALE OF THE TAPE</div><div class='b'>{nm(b)}{_pd_sd(c, b).replace('margin-right:8px', '')}</div></div>"
+                      f"{''.join(rows)}<div class='xf'>{xf}</div></div>")
+    name = po["name"].title().replace("Semi-Finals", "Semi-finals")
+    h1 = f"⚔️ Tale of the tape"
+    h2 = f"{name} · <b>{len(po['games'])}</b> game{'s' if len(po['games']) != 1 else ''}"
+    g0 = po["games"][0]
+    emb = {"title": f"Tale of the tape: {name}", "description": " · ".join(f"**{c['names'][g['a']]}** v **{c['names'][g['b']]}**" for g in po["games"])}
+    return _pd_card(c, "TALE OF THE TAPE", h1, h2, f"<div style='display:grid;gap:18px'>{''.join(panels)}</div>"), emb
+
+
+# ---------- theme: who's on fire (form of the players on teams still alive)
+def _pd_theme_heat(c):
+    import html as H
+    players = sleeper_players("nfl")
+    alive = _pd_alive(c)
+    week = c["week"]
+    rows = []
+    for r in alive:
+        own = set(c["rosters"][r].get("players") or [])
+        for pid in own:
+            wk = [(w, float(c["hist"][w][r]["pp"].get(pid) or 0)) for w in sorted(c["hist"]) if w < week and r in c["hist"][w]
+                  and pid in c["hist"][w][r]["pp"]]
+            started = sum(1 for w in c["hist"] if r in c["hist"][w] and pid in c["hist"][w][r]["starters"])
+            if started < 3 or len(wk) < 5:
+                continue
+            played = [v for _, v in wk if v != 0]
+            if len(played) < 4:
+                continue
+            l3 = [v for _, v in wk][-3:]
+            if len(l3) < 3 or any(v == 0 for v in l3):     # hurt / benched / bye lately: not "cold", just out
+                continue
+            avg = sum(played) / len(played)
+            rows.append({"r": r, "pid": pid, "l3": sum(l3) / 3, "avg": avg})
+    hot = sorted(rows, key=lambda z: -(z["l3"] - z["avg"]))[:6]
+    cold = sorted(rows, key=lambda z: (z["l3"] - z["avg"]))[:4]
+    def line(z, cls):
+        n, pos, tm = _pd_pname(players, z["pid"])
+        dlt = z["l3"] - z["avg"]
+        return (f"<div class='p'><span class='ps'>{H.escape(pos)}</span><div class='pn'>{H.escape(n)}<i>{H.escape(c['names'][z['r']])}</i></div>"
+                f"<div class='pv{' hot' if cls == 'hot' else ''}'>{z['l3']:.1f}<small>{'+' if dlt >= 0 else ''}{dlt:.1f} v avg</small></div></div>")
+    top = hot[0] if hot else None
+    tiles = ""
+    if top:
+        n = _pd_pname(players, top["pid"])[0]
+        tiles = (f"<div class='pdk' style='grid-template-columns:1fr 1fr'><div class='pdt gd'><div class='k'>🔥 HOTTEST PLAYER IN THE PLAYOFFS</div>"
+                 f"<div class='v'>{top['l3']:.1f}<small>pts a week, last 3</small></div><div class='w'>{H.escape(n)} <i>· {H.escape(c['names'][top['r']])}</i></div></div>")
+        tw = max(alive, key=lambda r: sum(c["hist"][w][r]["pts"] for w in sorted(c["hist"])[-4:-1] if r in c["hist"][w]) if len(c["hist"]) > 3 else 0)
+        l3t = [c["hist"][w][tw]["pts"] for w in sorted(c["hist"]) if w < week and tw in c["hist"][w]][-3:]
+        tiles += (f"<div class='pdt gr'><div class='k'>📈 HOTTEST TEAM, LAST 3 WEEKS</div><div class='v'>{sum(l3t) / max(1, len(l3t)):.1f}<small>a week</small></div>"
+                  f"<div class='w'>{_pd_sd(c, tw)}{H.escape(c['names'][tw])}</div></div></div>")
+    inner = (f"{tiles}<div class='ptg'><div><div class='pts'>🔥 HEATING UP · LAST 3 WEEKS V SEASON</div><div class='pto'>{''.join(line(z, 'hot') for z in hot)}</div></div>"
+             f"<div><div class='pts'>🥶 GONE COLD · NEED A BIG ONE</div><div class='pto'>{''.join(line(z, 'cold') for z in cold)}</div></div></div>")
+    emb = {"title": "Who's on fire?", "description": (f"🔥 **{_pd_pname(players, top['pid'])[0]}** ({c['names'][top['r']]}) is averaging {top['l3']:.1f} over the last 3" if top else "")}
+    return _pd_card(c, "WHO'S ON FIRE", "🔥 Who's on fire?", f"<b>{len(alive)}</b> teams alive · form decides titles", inner), emb
+
+
+# ---------- theme: players to watch this week (projections, ceilings, the NFL game that matters most)
+def _pd_theme_watch(c):
+    import html as H
+    po = c.get("po")
+    if not po:
+        return None
+    week = int(c["live"]["week"])
+    players = sleeper_players("nfl")
+    proj = _wb_cached(("nflproj", week), 1800, lambda: _nfl_proj_fetch(week))
+    playing = [r for g in po["games"] for r in (g["a"], g["b"])]
+    rows = []
+    for r in playing:
+        for pid in c["live"]["rosters"][r].get("starters") or []:
+            best = max((float(c["hist"][w][r]["pp"].get(pid) or 0) for w in c["hist"] if r in c["hist"][w]), default=0)
+            rows.append({"r": r, "pid": pid, "pj": float(proj.get(pid) or 0), "best": best})
+    top = sorted(rows, key=lambda z: -z["pj"])[:7]
+    boom = sorted(rows, key=lambda z: -z["best"])[:6]
+    games = {}
+    for z in rows:
+        tm = (players.get(z["pid"]) or {}).get("team")
+        for e in _wb_nfl_events(week):
+            if e["status"]["type"]["state"] == "post":
+                continue
+            ab = [sl_team(t["team"]["abbreviation"]) for t in teams_of(e)]
+            if tm in ab:
+                k = e.get("shortName") or " @ ".join(ab)
+                gg = games.setdefault(k, {"n": 0, "pj": 0.0, "date": e.get("date")})
+                gg["n"] += 1
+                gg["pj"] += z["pj"]
+    must = max(games.items(), key=lambda kv: kv[1]["pj"], default=None)
+    def line(z, val):
+        n, pos, tm = _pd_pname(players, z["pid"])
+        return (f"<div class='p'><span class='ps'>{H.escape(pos)}</span><div class='pn'>{H.escape(n)}<i>{H.escape(c['names'][z['r']])}</i></div>"
+                f"<div class='pv'>{val}</div></div>")
+    tiles = ""
+    if must:
+        when = parse_time(must[1]["date"]).astimezone(UK).strftime("%a %H:%M") if must[1].get("date") else ""
+        tiles = (f"<div class='pdk' style='grid-template-columns:1fr 1fr'><div class='pdt gd'><div class='k'>📺 THE GAME TO WATCH</div>"
+                 f"<div class='v'>{H.escape(must[0])}<small>{when}</small></div><div class='w'>{must[1]['n']} playoff starters · "
+                 f"{must[1]['pj']:.0f} projected pts</div></div>")
+        b0 = boom[0]
+        tiles += (f"<div class='pdt gr'><div class='k'>💥 BIGGEST CEILING</div><div class='v'>{b0['best']:.1f}<small>best week this season</small></div>"
+                  f"<div class='w'>{H.escape(_pd_pname(players, b0['pid'])[0])} <i>· {H.escape(c['names'][b0['r']])}</i></div></div></div>")
+    inner = (f"{tiles}<div class='ptg'><div><div class='pts'>⭐ BIGGEST PROJECTIONS THIS WEEK</div>"
+             f"<div class='pto'>{''.join(line(z, '%.1f<small>proj</small>' % z['pj']) for z in top)}</div></div>"
+             f"<div><div class='pts'>💥 BOOM WATCH · BEST SINGLE WEEKS</div>"
+             f"<div class='pto'>{''.join(line(z, '%.1f<small>best</small>' % z['best']) for z in boom)}</div></div></div>")
+    t0 = top[0] if top else None
+    emb = {"title": "Players to watch this week",
+           "description": (f"⭐ **{_pd_pname(players, t0['pid'])[0]}** projected {t0['pj']:.1f} for {c['names'][t0['r']]}" if t0 else "")
+                          + (f" · 📺 Game to watch: **{must[0]}**" if must else "")}
+    return _pd_card(c, "PLAYERS TO WATCH", "⭐ Players to watch", f"Week {week} · who swings it", inner), emb
+
+
+# ---------- theme: by the numbers (fun season facts about the teams still alive)
+def _pd_theme_numbers(c):
+    import html as H
+    alive = _pd_alive(c)
+    nm = lambda r: H.escape(c["names"][r])  # noqa: E731
+    wk = {r: [(w, c["hist"][w][r]["pts"]) for w in sorted(c["hist"]) if r in c["hist"][w] and c["hist"][w][r]["pts"] > 0] for r in alive}
+    tiles = []
+    hi = max(((r, w, p) for r in alive for w, p in wk[r]), key=lambda x: x[2], default=None)
+    if hi:
+        tiles.append(("🚀 BIGGEST WEEK", f"{hi[2]:.1f}", f"week {hi[1]}", hi[0], "gd"))
+    sds = {r: _pd_stats.pstdev([p for _, p in wk[r]]) for r in alive if len(wk[r]) > 3}
+    if sds:
+        r = min(sds, key=sds.get)
+        tiles.append(("🎯 MOST RELIABLE", f"±{sds[r]:.0f}", "pts week to week", r, "gr"))
+        r = max(sds, key=sds.get)
+        tiles.append(("🎢 WILDEST RIDE", f"±{sds[r]:.0f}", "boom or bust", r, "rd"))
+    # record against the other playoff teams
+    vs = {}
+    for r in alive:
+        w_ = l_ = 0
+        for o in c["field"]:
+            if o == r:
+                continue
+            for _, x, y in _pd_h2h(c, r, o):
+                w_ += x > y
+                l_ += x < y
+        vs[r] = (w_, l_)
+    if vs:
+        r = max(vs, key=lambda k: (vs[k][0] - vs[k][1], vs[k][0]))
+        tiles.append(("💪 BEST V PLAYOFF TEAMS", f"{vs[r][0]}-{vs[r][1]}", "this season", r, "gr"))
+    margins = []
+    for w, v in c["reg"].items():
+        for r in alive:
+            if r not in v or not v[r]["mid"]:
+                continue
+            o = next((k for k, x in v.items() if k != r and x["mid"] == v[r]["mid"]), None)
+            if o is not None and v[r]["pts"] > v[o]["pts"]:
+                margins.append((v[r]["pts"] - v[o]["pts"], r, o, w))
+    if margins:
+        m = min(margins)
+        tiles.append(("😅 CLOSEST ESCAPE", f"{m[0]:.2f}", f"pts · week {m[3]}", m[1], "", f" <i>v {H.escape(c['names'][m[2]])}</i>"))
+        m = max(margins)
+        tiles.append(("🔨 BIGGEST BEATDOWN", f"+{m[0]:.1f}", f"week {m[3]}", m[1], "", f" <i>v {H.escape(c['names'][m[2]])}</i>"))
+    pf = {r: sum(p for _, p in wk[r]) for r in alive}
+    r = max(pf, key=pf.get)
+    tiles.append(("📊 MOST POINTS", f"{pf[r]:.0f}", "all season", r, ""))
+    l3 = {r: sum(p for _, p in wk[r][-3:]) / max(1, len(wk[r][-3:])) for r in alive}
+    r = max(l3, key=l3.get)
+    tiles.append(("📈 HOTTEST, LAST 3", f"{l3[r]:.1f}", "a week", r, "gd"))
+    cards = "".join(f"<div class='pdt {t[4]}'><div class='k'>{t[0]}</div><div class='v'>{t[1]}<small>{t[2]}</small></div>"
+                    f"<div class='w'>{_pd_sd(c, t[3])}{nm(t[3])}{t[5] if len(t) > 5 else ''}</div></div>" for t in tiles[:9])
+    emb = {"title": "Playoffs by the numbers", "description": (f"🚀 Biggest week of the season still alive: **{c['names'][hi[0]]}** {hi[2]:.1f}" if hi else "")}
+    return _pd_card(c, "BY THE NUMBERS", "📊 By the numbers", f"<b>{len(alive)}</b> teams alive · the stats that matter", f"<div class='pdk'>{cards}</div>"), emb
+
+
+# ---------- round results / champion
+def _pd_round_done(c, rd):
+    """[(winner, loser, w pts, l pts)] once every title game of round rd is decided, else None."""
+    ms = [m for m in c["main"] if int(m.get("r") or 0) == rd]
+    wk = _pd_round_week(c, rd)
+    v = c["hist"].get(wk) or {}
+    out = []
+    for m in ms:
+        a, b = m.get("t1"), m.get("t2")
+        if m.get("w") is not None:
+            w_, l_ = int(m["w"]), int(m["l"])
+        else:
+            evs = _wb_nfl_events(wk)
+            if not evs or any(e["status"]["type"]["state"] != "post" for e in evs):
+                return None
+            last = max(parse_time(e["date"]) for e in evs)
+            if now_utc() - last < timedelta(hours=10):
+                return None
+            if not a or not b or int(a) not in v or int(b) not in v:
+                return None
+            a, b = int(a), int(b)
+            w_, l_ = (a, b) if v[a]["pts"] >= v[b]["pts"] else (b, a)
+        out.append((w_, l_, (v.get(w_) or {}).get("pts", 0), (v.get(l_) or {}).get("pts", 0)))
+    return out or None
+
+
+def _pd_theme_results(c, rd, res):
+    import html as H
+    players = sleeper_players("nfl")
+    wk = _pd_round_week(c, rd)
+    v = c["hist"].get(wk) or {}
+    nm = lambda r: H.escape(c["names"][r])  # noqa: E731
+    names_r = _po_round_names(c["rounds"], bool(c["byes"]))
+    rname = names_r(rd).title().replace("Semi-Finals", "Semi-finals")
+    def mvp(r):
+        x = v.get(r) or {}
+        pid = max(x.get("starters") or [], key=lambda p: float(x["pp"].get(p) or 0), default=None)
+        return (_pd_pname(players, pid)[0], float(x["pp"].get(pid) or 0)) if pid else ("—", 0)
+    if rd == c["rounds"]:
+        w_, l_, pw, pl = res[0]
+        mv = mvp(w_)
+        s = c["rosters"][w_].get("settings") or {}
+        path = []
+        for r2 in range(1, c["rounds"]):
+            rr = _pd_round_done(c, r2) or []
+            for a, b, x, y in rr:
+                if a == w_:
+                    path.append(f"{names_r(r2).title().replace('Semi-Finals', 'Semi-final')}: beat {nm(b)} {x:.1f}–{y:.1f}")
+        inner = (f"<div class='pdc'><div class='cr'>🏆</div><div class='cn'>{nm(w_)}</div>"
+                 f"<div class='cs'>{H.escape(CONFIG['nfl'].get('league_name', 'League'))} champion {datetime.now(UK).year} · "
+                 f"beat {nm(l_)} {pw:.1f}–{pl:.1f}</div></div>"
+                 f"<div class='pdk'><div class='pdt gd'><div class='k'>👑 FINAL MVP</div><div class='v'>{mv[1]:.1f}</div><div class='w'>{H.escape(mv[0])}</div></div>"
+                 f"<div class='pdt'><div class='k'>📋 SEASON</div><div class='v'>{s.get('wins', 0)}-{s.get('losses', 0)}</div><div class='w'>#{c['seeds'].get(w_, '?')} seed</div></div>"
+                 f"<div class='pdt'><div class='k'>💔 RUNNER-UP</div><div class='v'>{pl:.1f}</div><div class='w'>{nm(l_)}</div></div></div>"
+                 + (f"<div class='pts'>🗺️ THE ROAD THEY TOOK</div><div class='pto'>{''.join(f'<div class=e>{p}</div>' for p in path)}</div>" if path else ""))
+        emb = {"title": f"🏆 {c['names'][w_]} are your champions!", "description": f"Beat **{c['names'][l_]}** {pw:.1f}–{pl:.1f} in the final · MVP **{mv[0]}** {mv[1]:.1f}"}
+        return _pd_card(c, "CHAMPIONS", "👑 We have a champion", f"<b>{nm(w_)}</b> takes the crown", inner, "FINAL"), emb
+    nxt = names_r(rd + 1).title().replace("Semi-Finals", "Semi-finals")
+    panels = []
+    for w_, l_, pw, pl in res:
+        mv = mvp(w_)
+        panels.append(f"<div class='pdt gr'><div class='k'>✅ THROUGH TO THE {nxt.upper()}</div>"
+                      f"<div class='v'>{pw:.1f}<small>– {pl:.1f}</small></div><div class='w'>{_pd_sd(c, w_)}{nm(w_)} <i>knock out {nm(l_)}</i></div>"
+                      f"<div class='w' style='font-size:18px;color:#aab3c5'>⭐ {H.escape(mv[0])} {mv[1]:.1f}</div></div>")
+    po = c.get("po") or {}
+    nx = ""
+    if po and po.get("round") == rd + 1:
+        nx = "".join(f"<div class='p' style='grid-template-columns:1fr'><div class='pn'>{_pd_sd(c, g['a'])}{nm(g['a'])} <i>v</i> {_pd_sd(c, g['b'])}{nm(g['b'])}</div></div>" for g in po["games"])
+    inner = (f"<div class='pdk' style='grid-template-columns:repeat({min(3, len(panels))},1fr)'>{''.join(panels)}</div>"
+             + (f"<div class='pts'>⚔️ THE {nxt.upper()} ARE SET</div><div class='pto'>{nx}</div>" if nx else ""))
+    emb = {"title": f"{rname} results: {' & '.join(c['names'][x[0]] for x in res)} march on",
+           "description": " · ".join(f"**{c['names'][a]}** {x:.1f}–{y:.1f} {c['names'][b]}" for a, b, x, y in res)}
+    return _pd_card(c, f"{rname.upper()} RESULTS", f"🎉 {rname}: the results", f"On to the <b>{nxt.lower()}</b>", inner, "RESULTS"), emb
+
+
+def playoff_daily_build(theme=None, st=None):
+    """(html, embed, content, key) for today's playoff post, or None when there's nothing to post."""
+    c = _pd_ctx("nfl")
+    if not c:
+        return None
+    st = st if st is not None else {}
+    done = st.get("pd_results") or []
+    # a finished round not yet reported comes first, whatever the day
+    for rd in range(c["rounds"], 0, -1):
+        if str(rd) in done:
+            break
+        res = _pd_round_done(c, rd)
+        if res and (theme in (None, "results")):
+            h, e = _pd_theme_results(c, rd, res)
+            return h, e, ("🏆 **PLAYOFFS · WE HAVE A CHAMPION**" if rd == c["rounds"] else f"🎉 **PLAYOFFS · ROUND RESULTS**"), f"results:{rd}"
+    if str(c["rounds"]) in done:
+        return None                                   # the champion is crowned: the daily posts stop
+    theme = theme or PD_THEMES[datetime.now(UK).weekday()]
+    order = [theme, "road", "numbers"]
+    for t in order:
+        if t == "results":
+            continue
+        fn = {"road": _pd_theme_road, "tape": _pd_theme_tape, "heat": _pd_theme_heat, "watch": _pd_theme_watch,
+              "numbers": _pd_theme_numbers}.get(t)
+        got = fn(c) if fn else None
+        if got:
+            h, e = got
+            label = {"road": "ROAD TO THE FINAL", "tape": "TALE OF THE TAPE", "heat": "WHO'S ON FIRE",
+                     "watch": "PLAYERS TO WATCH", "numbers": "BY THE NUMBERS"}[t]
+            return h, e, f"🏈 **PLAYOFF DAILY · {label}** · {CONFIG['nfl'].get('league_name', 'League')}", t
+    return None
+
+
+def _pd_title_odds():
+    return _wb_cached(("pd_title",), 600, lambda: _pd_sim(_pd_ctx("nfl")))
+
+
+def maybe_playoff_daily(st):
+    if not (CONFIG.get("nfl") or {}).get("playoff_daily", True) or not NFL_HOOK:
+        return
+    now = datetime.now(UK)
+    today = now.strftime("%Y-%m-%d")
+    if st.get("pd_day") == today:
+        return
+    if now.hour < PD_HOUR:
+        _wb_wake(now.replace(hour=PD_HOUR, minute=0, second=5, microsecond=0).timestamp())
+        return
+    if now.hour >= PD_HOUR + 6:                       # missed the slot by hours (bot was down): skip the day
+        return
+    got = playoff_daily_build(st=st)
+    if not got:
+        st["pd_day"] = today
+        return
+    html_text, emb, content, key = got
+    emb = dict({"author": AU_NFL(), "color": 0xFF7A3D}, **emb)
+    if _post_card(NFL_HOOK, html_text, content, emb, "playoff_daily.png"):
+        st["pd_day"] = today
+        if key.startswith("results:"):
+            st.setdefault("pd_results", []).append(key.split(":")[1])
+        log(f"playoff daily posted: {key}")
+
+
+_run_nfl_pd = run_nfl
+
+
+def run_nfl(st, date=None, force=False):
+    active = _run_nfl_pd(st, date, force)
+    if date is None and not SILENT and not DRY_RUN:
+        try:
+            maybe_playoff_daily(st)                   # checked every loop, so it goes out right at 15:00
+        except Exception as ex:  # noqa: BLE001
+            log(f"playoff daily error: {ex}")
+    return active
+
+
+_maybe_daily_race_pd = maybe_daily_race
+
+
+def maybe_daily_race(st):
+    _maybe_daily_race_pd(st)
+    try:
+        maybe_playoff_daily(st)
+    except Exception as ex:  # noqa: BLE001
+        log(f"playoff daily error: {ex}")
 
 
 
