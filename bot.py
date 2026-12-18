@@ -20217,7 +20217,8 @@ def _po_bracket(sport, week):
     if not games:
         return None
     return {"round": rd, "rounds": rounds, "name": name(rd), "next_name": name(rd + 1) if rd < rounds else None,
-            "games": games, "byes": byes, "seeds": seeds, "rec": rec, "teams": len(field)}
+            "games": games, "byes": byes, "seeds": seeds, "rec": rec, "teams": len(field),
+            "out": sorted({int(m["l"]) for m in main if m.get("l") is not None})}
 
 
 def _po_started(sport, week):
@@ -20247,6 +20248,301 @@ def league_live(sport="nfl", week=None):
         elif _po_started(sport, live["week"]):
             live["pairs"] = []        # playoff weeks never fall back to the regular-season pairings
     return live
+
+
+
+# ---- Playoff tracker (18 Dec 2026). Rick: "we're in the playoffs now so it should just be playoff teams ... create things
+#   which are hype for tracking our playoffs". In playoff weeks the race card (daily post, /playoffs, !playoffs, redo) becomes
+#   this: the bracket with live scores and win chances, title odds for the teams still alive, and the players deciding it.
+#   Regular-season standings and eliminated teams are left out. Turn off with config nfl.playoff_tracker = false.
+
+PT_CSS = """
+.pth{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;margin:12px 2px 4px}
+.pth .h1{font-size:34px;font-weight:900;letter-spacing:-.4px;line-height:1.1}
+.pth .h2{font-size:20px;font-weight:700;color:#cfd5e1;text-align:right}.pth .h2 b{color:#ffd166}
+.pts{margin:18px 2px 8px;font-size:17px;font-weight:900;letter-spacing:2px;color:#9aa3b5}
+.ptb{display:grid;gap:14px;align-items:center}
+.ptc{display:flex;flex-direction:column;gap:12px;justify-content:center}
+.pthr{display:grid;gap:14px;margin-bottom:6px}
+.ptc .rh{font-size:16px;font-weight:900;letter-spacing:1.6px;color:#ffd166;text-align:center}
+.ptc .rh i{font-style:normal;color:#9aa3b5;font-weight:700;letter-spacing:.5px}
+.pm{background:rgba(255,255,255,.065);border-radius:12px;padding:4px 12px;position:relative}
+.pm.cur{box-shadow:inset 0 0 0 2px rgba(255,138,61,.75);padding-top:14px}
+.ptod{display:grid;grid-template-columns:1fr 1fr;gap:0 28px}
+.ptod .ro:nth-child(2){border-top:0}.pm.fin{box-shadow:inset 0 0 0 2px rgba(255,209,102,.85);background:rgba(255,209,102,.08)}
+.pm .t{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;height:44px}
+.pm .t+.t{border-top:1px solid rgba(255,255,255,.08)}
+.pm .n{font-size:21px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pm .n.tbd{color:#8b95a8;font-weight:700;font-size:18px}.pm .n.lost{color:#7d879b;text-decoration:line-through}
+.pm .sd{display:inline-block;font-size:15px;font-weight:900;color:#ffd166;background:rgba(255,209,102,.14);border-radius:6px;
+ padding:1px 6px;margin-right:8px;vertical-align:2px}
+.pm .sc{font-size:24px;font-weight:900;color:#ffd166;font-variant-numeric:tabular-nums}.pm .sc small{font-size:16px;color:#9aa3b5;font-weight:700}
+.pm .wq{min-width:62px;text-align:center;font-size:19px;font-weight:900;border-radius:8px;padding:3px 6px;background:rgba(255,255,255,.07);color:#8b95a8}
+.pm .wq.f{background:linear-gradient(180deg,#4be38e,#1faa59);color:#062312}
+.pm .tag{position:absolute;top:-13px;right:12px;font-size:16px;font-weight:900;letter-spacing:1px;padding:0 8px;border-radius:6px;
+ background:linear-gradient(90deg,#ff5f45,#ff9a3d);color:#1b0703;line-height:1.45}
+.pm .tag.g{background:linear-gradient(90deg,#ffe08a,#f5b942);color:#1b1305}.pm .tag.q{background:#3a4357;color:#e6e9ef}
+.ptg{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pto{background:rgba(255,255,255,.045);border-radius:14px;padding:8px 14px}
+.pto .ro{display:grid;grid-template-columns:minmax(0,1fr) 72px 200px;gap:12px;align-items:center;height:44px}
+.pto .ro+.ro{border-top:1px solid rgba(255,255,255,.06)}
+.pto .nm{text-transform:none!important;display:flex;align-items:center;gap:10px;min-width:0;font-size:21px;font-weight:900;white-space:nowrap}
+.pto .nm .x{overflow:hidden;text-overflow:ellipsis}
+.pto .pc{font-size:23px;font-weight:900;text-align:right;font-variant-numeric:tabular-nums}
+.pto .bar{height:12px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden}
+.pto .bar div{height:100%;border-radius:6px;background:linear-gradient(90deg,#f5b942,#ffd166)}
+.pto .sd{font-size:15px;font-weight:900;color:#ffd166;background:rgba(255,209,102,.14);border-radius:6px;padding:1px 6px}
+.pto .by{font-size:16px;font-weight:800;color:#9aa3b5;letter-spacing:.5px}
+.pto .p{display:grid;grid-template-columns:58px minmax(0,1fr) auto;gap:10px;align-items:center;height:46px}
+.pto .p+.p{border-top:1px solid rgba(255,255,255,.06)}
+.pto .p .ps{font-size:16px;font-weight:900;color:#9aa3b5;letter-spacing:.5px}
+.pto .p .pn{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:20px;font-weight:800}
+.pto .p .pn i{font-style:normal;color:#9aa3b5;font-weight:700;font-size:17px;margin-left:6px}
+.pto .p .pv{font-size:22px;font-weight:900;color:#ffd166;text-align:right;font-variant-numeric:tabular-nums}
+.pto .p .pv small{font-size:16px;color:#9aa3b5;font-weight:700;margin-left:4px}
+.pto .p .pv.hot{color:#5ef08f}
+.pto .e{font-size:18px;color:#9aa3b5;padding:10px 0}
+"""
+
+
+def _pt_name(players, pid):
+    p = players.get(pid) or {}
+    n = p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip() or str(pid)
+    return n, (p.get("position") or "").upper()[:3]
+
+
+def playoff_tracker_html(ctx, title_date, sport="nfl"):
+    import html as H
+    live, ol = ctx["live"], ctx.get("ol") or {}
+    po, week = live["po"], int(live["week"])
+    people = _wb_people(sport)
+    nm = lambda r: (people.get(r) or {}).get("manager") or live["rosters"][r]["manager"]  # noqa: E731
+    seeds = po["seeds"]
+    sd = lambda r: f"<span class='sd'>#{seeds.get(r, '?')}</span>"  # noqa: E731
+    events = _wb_nfl_events(week)
+    data = wb_nfl_data(week, events, live=live) or {}
+    sides = data.get("sides") or {}
+    state = _wb_state(data) if sides else "pre"
+    started = state != "pre"
+    lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+    br = _wb_cached(("po_br", sport, week), 300, lambda: fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2)) or []
+    main = sorted([m for m in br if m.get("p") in (None, 1)], key=lambda m: (int(m.get("r") or 0), m["m"]))
+    bym = {m["m"]: m for m in br}
+    cur = {frozenset((g["a"], g["b"])): g for g in po["games"]}
+    win = {}
+    for g in po["games"]:
+        if g["a"] in sides and g["b"] in sides:
+            w = _wb_win(sides[g["a"]], sides[g["b"]])
+            win[g["a"]], win[g["b"]] = w, 100 - w
+    lost = {int(m["l"]) for m in main if m.get("l") is not None}
+    names_r = _po_round_names(po["rounds"], bool(po["byes"]) or po["teams"] % 4 != 0)
+    start_wk = week - po["round"] + 1
+
+    def team_of(m, side):
+        t = m.get(side)
+        if t:
+            return int(t), None
+        fr = m.get(side + "_from") or {}
+        src = bym.get(fr.get("w") or fr.get("l"))
+        if src and src.get("w") is not None:
+            return int(src["w"] if "w" in fr else src["l"]), None
+        if src:
+            a, b = team_of(src, "t1")[0], team_of(src, "t2")[0]
+            if a and b:
+                lbl = " / ".join(f"#{seeds.get(x, '?')}" for x in sorted((a, b), key=lambda x: seeds.get(x, 99)))
+                fav = max((a, b), key=lambda x: win.get(x, 0)) if (a in win and b in win) else None
+                return None, (lbl, fav)
+            return None, (f"{names_r(int(src.get('r') or 1)).title().replace('Semi-Finals', 'Semi-final')} winner", None)
+        return None, ("TBD", None)
+
+    cols, heads = [], []
+    for rd in range(1, po["rounds"] + 1):
+        ms = [m for m in main if int(m.get("r") or 0) == rd]
+        boxes = []
+        for m in ms:
+            rows, is_cur = [], rd == po["round"]
+            ts = [team_of(m, "t1"), team_of(m, "t2")]
+            known = [t for t, _ in ts if t]
+            if len(known) == 2:
+                ts.sort(key=lambda x: seeds.get(x[0], 99))
+            for t, why in ts:
+                if t is None:
+                    lbl, fav = why
+                    txt = f"Winner of {lbl}" if "/" in lbl else lbl
+                    if fav:
+                        txt += f" · {H.escape(nm(fav))} {win[fav]:.0f}%"
+                    rows.append(f"<div class='t'><div class='n tbd'>{txt}</div><span></span><span></span></div>")
+                    continue
+                s = sides.get(t) if is_cur else None
+                if s:
+                    sc = (f"{s['points']:.1f}<small> / {s['proj']:.0f}</small>" if started else f"{s['proj']:.1f}<small> proj</small>")
+                    w = win.get(t, 50)
+                    wc = f"<span class='wq{' f' if w >= 50 else ''}'>{w:.0f}%</span>"
+                else:
+                    sc, wc = "", ""
+                    if rd < po["round"] and m.get("w") is not None:
+                        wc = f"<span class='wq{' f' if int(m['w']) == t else ''}'>{'WON' if int(m['w']) == t else 'OUT'}</span>"
+                cls = " lost" if t in lost and m.get("l") is not None and int(m["l"]) == t else ""
+                rows.append(f"<div class='t'><div class='n{cls}'>{sd(t)}{H.escape(nm(t))}</div><span class='sc'>{sc}</span>{wc}</div>")
+            tag, bc = "", ""
+            if rd == po["round"] and len(known) == 2 and m.get("w") is None:
+                bc = " cur"
+                wa = win.get(known[0], 50)
+                tag = ("<div class='tag q'>🔥 TOO CLOSE TO CALL</div>" if 40 <= wa <= 60 else
+                       "<div class='tag g'>🏆 FOR THE TITLE</div>" if rd == po["rounds"] else "<div class='tag'>⚔️ WIN OR GO HOME</div>")
+            if rd == po["rounds"]:
+                bc += " fin"
+            boxes.append(f"<div class='pm{bc}'>{tag}{''.join(rows)}</div>")
+        if rd == 1 and po["round"] == 1:
+            for x in po.get("byes") or []:
+                boxes.append(f"<div class='pm'><div class='t'><div class='n'>{sd(x['r'])}{H.escape(nm(x['r']))}</div>"
+                             f"<span class='sc'><small>😴 bye</small></span><span></span></div></div>")
+        wk = start_wk + rd - 1
+        heads.append(f"<div class='ptc'><div class='rh'>{names_r(rd)} <i>· WEEK {wk}</i></div></div>")
+        cols.append(f"<div class='ptc'>{''.join(boxes)}</div>")
+    gt = f"grid-template-columns:repeat({len(cols)},1fr)"
+    bracket = (f"<div class='pthr' style='{gt}'>{''.join(heads)}</div>"
+               f"<div class='ptb' style='{gt}'>{''.join(cols)}</div>")
+
+    # title odds: the teams still alive
+    alive = [r for r in seeds if r not in lost]
+    alive.sort(key=lambda r: -float((ol.get(r) or {}).get("title") or 0))
+    odds = []
+    for r in alive:
+        ti = float((ol.get(r) or {}).get("title") or 0)
+        tt = ">99%" if 99.5 <= ti < 100 else ("<1%" if 0 < ti < 0.5 else f"{ti:.0f}%")
+        by = "<span class='by'>😴 BYE</span>" if any(x["r"] == r for x in po.get("byes") or []) and po["round"] == 1 else ""
+        odds.append(f"<div class='ro'><div class='nm'>{sd(r)}<span class='x'>{H.escape(nm(r))}</span>{by}</div>"
+                    f"<div class='pc'>{tt}</div><div class='bar'><div style='width:{min(100, max(ti * 2, 2)):.0f}%'></div></div></div>")
+
+    # the players deciding this round
+    players = sleeper_players(sport)
+    proj = _wb_cached(("nflproj", week), 1800, lambda: _nfl_proj_fetch(week))
+    gofteam = {}
+    for e in events:
+        for t in teams_of(e):
+            gofteam[sl_team(t["team"]["abbreviation"])] = e
+    in_play = [r for g in po["games"] for r in (g["a"], g["b"])]
+    rows_p = []
+    for r in in_play:
+        x = live["rosters"].get(r) or {}
+        for pid in x.get("starters") or []:
+            pts = float((x.get("pp") or {}).get(pid) or 0)
+            pj = float(proj.get(pid) or 0)
+            e = gofteam.get((players.get(pid) or {}).get("team"))
+            left = (1 - game_elapsed(e)) if e else 0
+            rows_p.append({"r": r, "pid": pid, "pts": pts, "pj": pj, "left": left})
+    if started:
+        top = sorted(rows_p, key=lambda z: -z["pts"])[:5]
+        title_p = "🔥 PLAYOFF STARS SO FAR"
+    else:
+        top = []
+        for r in in_play:
+            mine = sorted((z for z in rows_p if z["r"] == r), key=lambda z: -z["pj"])
+            if mine:
+                top.append(mine[0])
+        top.sort(key=lambda z: -z["pj"])
+        title_p = "🎯 X-FACTORS · EACH TEAM'S BIGGEST PROJECTION"
+    pl = []
+    for z in top:
+        n, pos = _pt_name(players, z["pid"])
+        if started:
+            hot = z["pts"] >= max(z["pj"] * 1.3, z["pj"] + 5)
+            val = f"<div class='pv{' hot' if hot else ''}'>{z['pts']:.1f}<small>/ {z['pj']:.0f}</small></div>"
+        else:
+            val = f"<div class='pv'>{z['pj']:.1f}<small>proj</small></div>"
+        pl.append(f"<div class='p'><span class='ps'>{H.escape(pos)}</span><div class='pn'>{H.escape(n)}<i>{H.escape(nm(z['r']))}</i></div>{val}</div>")
+    still = sorted((z for z in rows_p if z["left"] > 0.05), key=lambda z: -z["pj"] * z["left"])[:5] if started else []
+    sl = []
+    for z in still:
+        n, pos = _pt_name(players, z["pid"])
+        sl.append(f"<div class='p'><span class='ps'>{H.escape(pos)}</span><div class='pn'>{H.escape(n)}<i>{H.escape(nm(z['r']))}</i></div>"
+                  f"<div class='pv'>{z['pj'] * z['left']:.1f}<small>to come</small></div></div>")
+    left_box = (f"<div><div class='pts'>{title_p}</div><div class='pto'>{''.join(pl) or '<div class=e>Line-ups not set yet</div>'}</div></div>")
+    if started:
+        right_box = (f"<div><div class='pts'>⏳ STILL TO PLAY · BIGGEST SWINGS LEFT</div><div class='pto'>"
+                     f"{''.join(sl) or '<div class=e>Everyone has played</div>'}</div></div>")
+    else:
+        right_box = f"<div><div class='pts'>🏆 TITLE ODDS</div><div class='pto'>{''.join(odds)}</div></div>"
+    lower = f"<div class='ptg'>{left_box}{right_box}</div>"
+    if started:
+        lower += f"<div class='pts'>🏆 TITLE ODDS · {len(alive)} STILL ALIVE</div><div class='pto ptod'>{''.join(odds)}</div>"
+
+    rname = po["name"].title().replace("Semi-Finals", "Semi-finals")
+    k = data.get("next_kick")
+    if state == "final":
+        h1 = f"{rname}: the results are in"
+    elif po.get("next_name"):
+        h1 = "Win or go home" + (f" · kicks off {k.astimezone(UK):%A %H:%M}" if k and not started else "")
+    else:
+        h1 = "One game for the crown 👑"
+    nn = (po.get("next_name") or "").lower().replace("semi-finals", "semis")
+    h2 = (f"🎟️ <b>{len(alive)}</b> alive · <b>{len(po['games'])}</b> spot{'s' if len(po['games']) != 1 else ''} in the {nn}"
+          if nn else "🏆 Winner takes the title")
+    if state == "live":
+        pill = "<span class='lv2'>● LIVE</span>" + f"{data.get('done', 0)} OF {data.get('games', 0)} GAMES DONE"
+    elif state == "final":
+        pill = "<span class='lv2 f'>FINAL</span>ROUND COMPLETE"
+    else:
+        pill = f"<span class='lv2 p'>{'PROJECTED' if not started else 'IN PROGRESS'}</span>WEEK {week}"
+    league = CONFIG[sport].get("league_name", "League").upper()
+    body = (f"<div class='top'><div class='lg'><img src='{NFL_LOGO}'>{H.escape(league)} · PLAYOFFS · {po['name']} · "
+            f"{H.escape(title_date.upper())}</div><div class='pill'>{pill}</div></div>"
+            f"<div class='pth'><div class='h1'>{H.escape(h1)}</div><div class='h2'>{h2}</div></div>"
+            f"<div class='pts'>🗺️ THE ROAD TO THE TITLE</div>{bracket}{lower}")
+    return _card("--a:#ff7a3d;--h:#ffd166", body, None, WB_CSS + PT_CSS + "body,.card{width:1260px!important}", width=1260)
+
+
+def _pt_embed(ctx):
+    live, ol = ctx["live"], ctx.get("ol") or {}
+    po = live["po"]
+    seeds = po["seeds"]
+    nm = lambda r: live["rosters"][r]["manager"]  # noqa: E731
+    alive = [r for r in seeds if r not in set(po.get("out") or [])]
+    fav = max(alive, key=lambda r: float((ol.get(r) or {}).get("title") or 0)) if alive else None
+    nn = (po.get("next_name") or "").lower().replace("semi-finals", "semis")
+    title = (f"{po['name'].title().replace('Semi-Finals', 'Semi-finals')}: {2 * len(po['games'])} teams, "
+             f"{len(po['games'])} ticket{'s' if len(po['games']) != 1 else ''} to the {nn}") if nn else \
+        f"Championship week: {nm(po['games'][0]['a'])} v {nm(po['games'][0]['b'])}"
+    desc = f"🏆 Title favourite: **{nm(fav)}** {float(ol[fav]['title']):.0f}%" if fav and fav in ol else ""
+    if po.get("byes") and po["round"] == 1:
+        desc += " · 😴 " + " & ".join(f"#{seeds[x['r']]} {nm(x['r'])}" for x in po["byes"]) + " rest up"
+    return {"author": AU_NFL(), "color": 0xFF7A3D, "title": title, "description": desc}
+
+
+def _pt_on(ctx):
+    return bool(ctx and (ctx.get("live") or {}).get("po") and CONFIG["nfl"].get("playoff_tracker", True))
+
+
+_playoff_race_html_pt = playoff_race_html
+_race_embed_pt = _race_embed
+
+
+def playoff_race_html(ctx, prev, title_date, sport="nfl"):
+    if sport == "nfl" and _pt_on(ctx):
+        try:
+            return playoff_tracker_html(ctx, title_date.split(" · ")[0], sport)
+        except Exception as ex:  # noqa: BLE001
+            log(f"playoff tracker skipped: {ex}")
+    return _playoff_race_html_pt(ctx, prev, title_date, sport)
+
+
+def _race_embed(ctx, prev):
+    if _pt_on(ctx):
+        try:
+            return _pt_embed(ctx)
+        except Exception as ex:  # noqa: BLE001
+            log(f"playoff tracker headline skipped: {ex}")
+    return _race_embed_pt(ctx, prev)
+
+
+_post_card_pt = _post_card
+
+
+def _post_card(hook, html_text, content, *a, **k):
+    if isinstance(content, str) and "PLAYOFFS · " in html_text and "THE ROAD TO THE TITLE" in html_text:
+        content = content.replace("📈 **PLAYOFF RACE**", "🏆 **PLAYOFF TRACKER**").replace("📈 **PLAYOFF ODDS**", "🏆 **PLAYOFF TRACKER**")
+    return _post_card_pt(hook, html_text, content, *a, **k)
 
 
 
