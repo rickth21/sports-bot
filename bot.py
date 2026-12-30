@@ -22573,7 +22573,7 @@ def _elim_story(d):
     avg = d["pf"] / n
     bye = next((x for x in d["po_games"] if x["opp"] is None and x["top"]), None)
     if d["po_round"] and all(g["me"] > max(p) for p in d["po_round"]):
-        t += f" Your {g['me']:.1f} beats everybody in the other {'semi' if ko['rounds'] - ko['round'] == 1 else 'games'}."
+        t += f" Your {g['me']:.1f} beats everybody in the other {'semi' if ko['rounds'] - ko['round'] == 1 else ('game' if len(d['po_round']) == 1 else 'games')}."
     elif avg > g["opp"]:
         t += f" Your average week ({avg:.1f}) wins that game."
     elif bye:
