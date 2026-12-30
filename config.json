@@ -5,6 +5,12 @@
     "avatar_url": "https://raw.githubusercontent.com/rickth21/sports-bot/main/avatar.png"
   },
   "nfl": {
+    "finals": {
+      "enabled": true,
+      "fav": 7,
+      "rival": 8,
+      "ghost": 11
+    },
     "standard_window_note": "Games kicking off Sunday 18:00-23:59 UK time get FT score + fantasy only. Every other game is 'prime time' and also gets live touchdown posts.",
     "standard_window": {
       "weekday": "Sunday",

@@ -21207,6 +21207,1239 @@ def maybe_daily_race(st):
         log(f"playoff daily error: {ex}")
 
 
+# ===================================================================== THE FINAL (30 Dec 2026)
+# Rick: "create more hype as we're in the playoff finals now, make sure point scoring is accurate and follow every single
+#   point scored for people playing in the finals, if there's too many then edit and update for a 10min period ... flashy,
+#   exciting and golden ... at least 2 posts per day now including the 3pm one ... more of a majestic look".
+#   * golden cards all through the title week: one at 15:00 (takes over the Playoff Daily) and one at 20:00 UK
+#   * live points: every stat of both finalists' starters, scored with the league's own settings from Sleeper's stat lines
+#     (checked 30 Dec: 4,950 player-weeks, 0 differences from Sleeper's own points). One post per 10 minutes, edited in
+#     place while more points come in, so nothing is missed and the channel isn't flooded
+#   * the final whistle card as soon as every starter on both teams has finished
+#   * a friendly lean: config nfl.finals {fav, rival, ghost} are Sleeper roster ids. Jokes only ever sit in the banter
+#     line; every number on a card is real.
+
+FIN_DEF = {"enabled": True, "second_hour": 20, "live": True, "window_min": 10, "edit_gap": 25,
+           "fav": None, "rival": None, "ghost": None}
+# weekday -> (15:00 card, 20:00 card)
+FIN_PLAN = {1: ("poster", "tape"), 2: ("poster", "tape"), 3: ("battles", "schedule"), 4: ("state", "path"),
+            5: ("sim", "xfactor"), 6: ("finalday", "state"), 0: ("state", "awards")}
+FIN_ORDER = ("poster", "battles", "tape", "schedule", "path", "sim", "xfactor")
+_FIN_RD = _pd_random.Random
+
+
+def _fin_cfg():
+    return dict(FIN_DEF, **((CONFIG.get("nfl") or {}).get("finals") or {}))
+
+
+def _fin_ctx():
+    """The title game's context, or None when we're not in the final's week (or it's switched off)."""
+    if not _fin_cfg()["enabled"]:
+        return None
+    c = _pd_ctx("nfl")
+    if not c:
+        return None
+    wk = _pd_round_week(c, c["rounds"])
+    if c["week"] < wk or c["week"] > wk + 1:
+        return None
+    fm = next((m for m in c["main"] if int(m.get("r") or 0) == c["rounds"] and m.get("p") in (None, 1)), None)
+    if not fm or not fm.get("t1") or not fm.get("t2") or not c.get("live") or int(c["live"]["week"]) != wk:
+        return None
+    a, b = int(fm["t1"]), int(fm["t2"])
+    cfg = _fin_cfg()
+    if b == cfg["fav"] or a == cfg["rival"]:
+        a, b = b, a
+    lean = a == cfg["fav"] and b == cfg["rival"]
+    return {"c": c, "a": a, "b": b, "week": wk, "lean": lean, "ghost": cfg["ghost"] if lean else None}
+
+
+def _fin_on():
+    """True in the final's week (cached): used for the golden skin on the other playoff cards."""
+    def chk():
+        try:
+            return bool(_fin_ctx())
+        except Exception:  # noqa: BLE001
+            return False
+    return _wb_cached(("fin_on",), 900, chk)
+
+
+# ---------- points, straight from the stat lines
+def _fin_sc():
+    return {k: float(v) for k, v in (league_scoring("nfl") or {}).items() if isinstance(v, (int, float)) and v}
+
+
+def _fin_score(stats, sc):
+    return round(sum(float(stats[k]) * v for k, v in sc.items() if isinstance(stats.get(k), (int, float))), 2)
+
+
+def _fin_stats(week, ttl=20):
+    """{pid: stat line} for the week, fresh to ~20 s during games (Sleeper's public stats feed)."""
+    season = (fetch_url(f"{SLEEPER}/state/nfl") or {}).get("season")
+    rows = _net_get(f"https://api.sleeper.app/stats/nfl/{season}/{week}?season_type=regular", ttl, stale_ok=True) or []
+    return {str(r.get("player_id")): (r.get("stats") or {}) for r in rows}
+
+
+def _fin_games(week):
+    """{team: game} with live clocks: the week's list, topped up from the current scoreboard."""
+    out = {}
+    evs = list(_wb_nfl_events(week))
+    try:
+        cur = {e["id"]: e for e in fetch("football/nfl/scoreboard").get("events", [])}
+        evs = [cur.get(e["id"], e) for e in evs]
+    except Exception:  # noqa: BLE001
+        pass
+    for e in evs:
+        for t in teams_of(e):
+            out[sl_team(t["team"]["abbreviation"])] = e
+    return out
+
+
+_FIN_SLOTS = {"SUPER_FLEX": "FLEX", "REC_FLEX": "FLEX", "WRRB_FLEX": "FLEX", "WRRB_WRT": "FLEX"}
+
+
+def _fin_side(f, r, stats, games, sc):
+    c, week = f["c"], f["week"]
+    players = sleeper_players("nfl")
+    proj = _wb_cached(("nflproj", week), 1800, lambda: _nfl_proj_fetch(week))
+    lid = _pd_lid()
+    lg = _wb_cached(("po_league", "nfl"), 1800, lambda: fetch_url(f"{SLEEPER}/league/{lid}")) or {}
+    slots = [x for x in (lg.get("roster_positions") or []) if x not in ("BN", "IR", "TAXI", "RES")]
+    a_, b_, team_ = _WB_SD["nfl"]
+    rows, var, mu = [], 0.0, 0.0
+    for i, pid in enumerate(c["live"]["rosters"][r].get("starters") or []):
+        if not pid or pid == "0":
+            continue
+        p = players.get(pid) or {}
+        tm = p.get("team") or (pid if pid.isalpha() else "")
+        e = games.get(tm)
+        rem = (1 - game_elapsed(e)) if e is not None else 0.0
+        rem = 0.0 if rem <= 0.001 else rem
+        state = e["status"]["type"]["state"] if e is not None else "post"
+        pts = _fin_score(stats.get(pid) or {}, sc)
+        pj = max(0.0, float(proj.get(pid) or 0))
+        if (p.get("injury_status") or "") in ("Out", "IR", "Sus", "PUP", "NA", "DNR") and not pts:
+            pj = 0.0
+        lf = pj * rem
+        if 0 < rem < 0.999:
+            try:
+                got = _live_left(pid, sc, rem, week)
+                lf = lf if got is None else got
+            except Exception:  # noqa: BLE001
+                pass
+        var += ((a_ + b_ * pj) ** 2) * rem
+        mu += lf
+        n = p.get("full_name") or (f"{tm} D/ST" if pid.isalpha() else pid)
+        sl = slots[i] if i < len(slots) else ""
+        rows.append({"pid": pid, "name": n, "last": (f"{(p.get('first_name') or ' ')[0]}. {p.get('last_name')}".strip(". ") if not pid.isalpha() else f"{tm} D/ST"),
+                     "pos": "DEF" if pid.isalpha() else (p.get("position") or ""), "slot": _FIN_SLOTS.get(sl, sl), "team": tm,
+                     "ev": e, "state": state, "ko": parse_time(e["date"]) if e is not None else None,
+                     "pts": pts, "pj": pj, "rem": rem, "final": round(pts + lf, 2)})
+    tot = round(sum(x["pts"] for x in rows), 2)
+    return {"r": r, "rows": rows, "points": tot, "proj": tot + mu, "var": var + (team_ * mu) ** 2,
+            "left": sum(1 for x in rows if x["rem"] > 0), "on": sum(1 for x in rows if x["state"] == "in")}
+
+
+def _fin_full(f=None, stats=None, games=None):
+    f = f or _fin_ctx()
+    if not f:
+        return None
+    f = dict(f)
+    sc = _fin_sc()
+    stats = _fin_stats(f["week"]) if stats is None else stats
+    games = _fin_games(f["week"]) if games is None else games
+    f["sc"], f["stats"], f["games"] = sc, stats, games
+    f["A"], f["B"] = _fin_side(f, f["a"], stats, games, sc), _fin_side(f, f["b"], stats, games, sc)
+    f["win"] = _wb_win(f["A"], f["B"])
+    rows = f["A"]["rows"] + f["B"]["rows"]
+    f["done"] = bool(rows) and all(x["state"] == "post" for x in rows)
+    f["begun"] = any(x["state"] != "pre" for x in rows)
+    return f
+
+
+# ---------- where the players came from (real transactions and draft picks)
+def _fin_origin(f):
+    """{roster: (starters they drafted themselves, starters whose last move was a trade from the ghost team)}"""
+    def build():
+        lid = _pd_lid()
+        got = {}
+        for w in range(0, f["week"] + 1):
+            for t in fetch_url(f"{SLEEPER}/league/{lid}/transactions/{w}", tries=2) or []:
+                if t.get("status") != "complete":
+                    continue
+                for p, r in (t.get("adds") or {}).items():
+                    k, ts = (int(r), str(p)), int(t.get("status_updated") or 0)
+                    if ts >= got.get(k, (0,))[0]:
+                        got[k] = (ts, t.get("type"), (t.get("drops") or {}).get(p))
+        dr = {}
+        for d in fetch_url(f"{SLEEPER}/league/{lid}/drafts") or []:
+            for x in fetch_url(f"{SLEEPER}/draft/{d['draft_id']}/picks") or []:
+                dr[str(x.get("player_id"))] = x.get("roster_id")
+        return got, dr
+    got, dr = _wb_cached(("fin_origin",), 6 * 3600, build)
+    out = {}
+    for r in (f["a"], f["b"]):
+        st = [p for p in f["c"]["live"]["rosters"][r].get("starters") or [] if p and p != "0"]
+        own = sum(1 for p in st if dr.get(p) == r)
+        gh = sum(1 for p in st if f.get("ghost") and (got.get((r, p)) or (0, "", None))[1] == "trade"
+                 and got[(r, p)][2] == f["ghost"])
+        out[r] = (own, gh, len(st))
+    return out
+
+
+# ---------- banter (friendly, only when the config's fav meets the rival)
+FIN_LINES = {
+    "pre": ["Gold suits {A}. Silver was made for {B}.",
+            "{A} came to win a title. {B} came for the group photo.",
+            "Neutral bot. Totally neutral. Come on {A}.",
+            "One of them was born for this stage. The other is {B}.",
+            "The engraver has already asked how to spell {A}. Just being organised.",
+            "{B} reached the final and nobody has a good explanation yet.",
+            "History remembers champions. It also vaguely remembers people like {B}.",
+            "{A} has the look of a champion. {B} has the look of someone who found a tenner.",
+            "Somewhere {B} is practising a gracious second-place speech.",
+            "The crown has been polished and set to {A}'s head size."],
+    "a_up": ["Exactly as the prophecy foretold. {A} rolls on.", "Class is permanent. {A} is showing it.",
+             "That is what a champion's lineup looks like, {B}. Take notes.", "{A} is making this look routine.",
+             "The crown just moved an inch closer to {A}.", "Majestic from {A}. Absolutely majestic."],
+    "b_up": ["Lucky bounce for {B}. Carry on.", "Even a stopped clock, {B}. Even a stopped clock.",
+             "{B} collects some very fortunate points there.", "Enjoy it while it lasts, {B}.",
+             "Jammy. There's no other word for it, {B}.", "{B} closed both eyes and threw a dart. It landed."],
+    "level": ["Nothing in it. {A} is just letting {B} feel involved.", "Tense. Well, tense for {B}.",
+              "Toe to toe. Only one of them belongs here though."],
+    "a_won": ["Justice. Glory. {A}. In that order.", "The right name goes on the trophy.",
+              "{B} was a wonderful runner-up. Truly gifted at it."],
+    "b_won": ["The luckiest title run this league has ever seen. Congratulations, we suppose, {B}.",
+              "{B} wins it. The bot has requested a recount.", "A win is a win, {B}. Even that one."],
+}
+FIN_GHOST = ["What a team {B} has built! Well, {G} built it. Just like the last 2 years.",
+             "Credit where it's due, {B}'s squad is superb. So was {G}'s when it was the same squad.",
+             "{B}'s lineup is a work of art. Painted by {G}. Third year running.",
+             "Huge week for {G}, whose team is in the final again under the name {B}."]
+FIN_GHOST_N = ["{N} of {B}'s {T} starters arrived straight from {G}. What a manager {G} is. Same as the last 2 years.",
+               "Lovely squad, {B}. {N} of the {T} starters still have {G}'s name tag on. Tradition, 3 years running."]
+
+
+def _fin_banter(f, mood, key, st=None, ghost_p=0.2):
+    """One line for the card, the same every time for the same key. The ghost line turns up at random, once a day max."""
+    if not f.get("lean"):
+        return ""
+    names = f["c"]["names"]
+    rng = _FIN_RD(f"fin:{key}")
+    kw = {"A": names[f["a"]], "B": names[f["b"]], "G": names.get(f.get("ghost"), "")}
+    today = datetime.now(UK).strftime("%Y-%m-%d")
+    s = st.setdefault("fin", {}) if st is not None else {}
+    if f.get("ghost") in names and rng.random() < ghost_p and s.get("ghost_day") != today and mood not in ("a_won", "b_won"):
+        pool = list(FIN_GHOST)
+        try:
+            _, n, tot = _fin_origin(f)[f["b"]]
+            if n >= 3:
+                kw.update(N=n, T=tot)
+                pool += FIN_GHOST_N
+        except Exception:  # noqa: BLE001
+            pass
+        s["ghost_day"] = today
+        return rng.choice(pool).format(**kw)
+    pool = FIN_LINES[mood]
+    used = s.setdefault("lines", [])
+    fresh = [x for x in pool if x not in used] or pool
+    line = rng.choice(fresh)
+    used.append(line)
+    del used[:-12]
+    return line.format(**kw)
+
+
+# ---------- the golden look
+FIN_FONT = "<link href='https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&display=swap' rel='stylesheet'>"
+FIN_CSS = """
+html,body{background:#080603!important}
+.card{background:#0a0704!important;border-radius:0!important}
+.bg{opacity:1!important;filter:none!important;inset:0!important;background:
+ radial-gradient(760px 420px at 50% -40px,rgba(255,206,92,.42),rgba(255,190,70,.10) 55%,transparent 75%),
+ radial-gradient(620px 520px at -4% 62%,rgba(255,190,70,.17),transparent 70%),
+ radial-gradient(620px 520px at 104% 62%,rgba(190,205,230,.13),transparent 70%),
+ repeating-conic-gradient(from -4deg at 50% -6%,rgba(255,214,120,.075) 0 4deg,transparent 4deg 11deg),
+ linear-gradient(180deg,#1a1207 0%,#0b0805 46%,#120c06 100%)!important}
+.in{padding:0!important}
+.fx{position:relative;padding:36px 46px 30px;color:#fff6df;overflow:hidden}
+.fx *{box-sizing:border-box}
+.fxf{position:absolute;inset:13px;border:2px solid rgba(255,214,120,.62);pointer-events:none}
+.fxf::before{content:'';position:absolute;inset:6px;border:1px solid rgba(255,214,120,.28)}
+.fxf i{position:absolute;width:18px;height:18px;background:linear-gradient(135deg,#fff3c4,#e0a030);transform:rotate(45deg);box-shadow:0 0 16px rgba(255,205,90,.9)}
+.fxf i:nth-child(1){left:-10px;top:-10px}.fxf i:nth-child(2){right:-10px;top:-10px}
+.fxf i:nth-child(3){left:-10px;bottom:-10px}.fxf i:nth-child(4){right:-10px;bottom:-10px}
+.fxs{position:absolute;border-radius:50%;background:#ffe9a8;box-shadow:0 0 10px 2px rgba(255,214,120,.85);pointer-events:none}
+.fx>div:not(.fxs):not(.fxf){position:relative;z-index:1}
+.fxt{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center;min-height:70px}
+.fxt .lg0{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:900;letter-spacing:1.4px;color:#e9cf93;line-height:1.2;width:215px}
+.fxt .lg0 img{width:42px;height:42px;object-fit:contain}
+.fxt .rt0{width:215px;text-align:right}
+.fxt .fxpl{display:inline-block;font-size:21px;border:2px solid #e8b64c;color:#ffe3a0;border-radius:999px;padding:4px 16px;font-weight:900;letter-spacing:1px;background:rgba(255,205,90,.12);white-space:nowrap}
+.fxt .fxpl.lv{background:#e5202b;border-color:#ff7a80;color:#fff}
+.fxh{text-align:center}
+.fxh .t{font-family:Cinzel,serif;font-weight:900;line-height:1.08;letter-spacing:2px;white-space:nowrap}
+.fxsub{text-align:center;font-size:22px;font-weight:900;letter-spacing:3px;color:#f3dca6;margin-top:2px}
+.fxcr{font-size:58px;line-height:1;filter:drop-shadow(0 0 20px rgba(255,205,90,.85))}
+.fxg{background:linear-gradient(100deg,#b9781f 0%,#ffe9a3 18%,#f3bd4d 34%,#fffbe6 50%,#f3bd4d 66%,#ffe9a3 82%,#b9781f 100%);background-size:200% 100%;
+ -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 3px 0 rgba(60,32,0,.8)) drop-shadow(0 0 22px rgba(255,196,70,.45))}
+.fxn.fxg{background-image:linear-gradient(100deg,#e8b64c 0%,#ffe9a3 30%,#ffd666 55%,#fffbe6 75%,#e8b64c 100%)}
+.fxsl{background:linear-gradient(100deg,#79838f 0%,#eef2f7 24%,#aab4c0 46%,#f7f9fb 60%,#98a2af 100%);
+ -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 3px 0 rgba(10,14,22,.8))}
+.fxh .s{font-size:25px;font-weight:800;letter-spacing:3px;color:#f3dca6;margin-top:6px}
+.fxh .s b{color:#fff}
+.fxr{display:flex;align-items:center;gap:16px;margin:14px 0 9px;font-size:20px;font-weight:900;letter-spacing:3px;color:#ffd98a;white-space:nowrap}
+.fxr::before,.fxr::after{content:'';flex:1;height:2px;background:linear-gradient(90deg,transparent,rgba(255,214,120,.75))}
+.fxr::after{background:linear-gradient(90deg,rgba(255,214,120,.75),transparent)}
+.fxv{display:grid;grid-template-columns:minmax(0,1fr) 170px minmax(0,1fr);gap:8px;align-items:center;margin-top:8px}
+.fxm{display:flex;align-items:center;gap:18px;min-width:0}.fxm.r{justify-content:flex-end;text-align:right}
+.fxm>div:not(.fxav){min-width:0}
+.fxav{flex:none;width:126px;height:126px;border-radius:50%;padding:5px;background:conic-gradient(#fff3c4,#d99a2b,#ffe9a3,#a8701c,#fff3c4);box-shadow:0 0 38px rgba(255,200,80,.65)}
+.fxav.sv{background:conic-gradient(#f3f6fa,#808a97,#dfe5ec,#6d7683,#f3f6fa);box-shadow:0 0 22px rgba(190,205,230,.35)}
+.fxav img,.fxav span{width:100%;height:100%;border-radius:50%;object-fit:cover;background:#241a0b;display:flex;align-items:center;justify-content:center;font-size:56px;font-weight:900;color:#ffe3a0}
+.fxn{font-size:46px;font-weight:900;letter-spacing:-.5px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fxn.md{font-size:38px}
+.fxi{font-size:22px;font-weight:800;color:#e2cfa2;white-space:nowrap}.fxi.sv{color:#c3ccd8}
+.fxp{font-size:82px;font-weight:900;letter-spacing:-2.5px;line-height:1;font-variant-numeric:tabular-nums}
+.fxc{text-align:center}
+.fxc .vs{font-family:Cinzel,serif;font-size:60px;font-weight:900;line-height:1.1}
+.fxc .k{font-size:19px;font-weight:900;letter-spacing:2px;color:#cdb67f}
+.fxc .w{font-size:27px;font-weight:900;color:#fff;margin-top:2px}
+.fxw{display:grid;grid-template-columns:100px 1fr 100px;gap:12px;align-items:center;margin-top:10px}
+.fxw .q{font-size:42px;font-weight:900;color:#ffd666;font-variant-numeric:tabular-nums}.fxw .q.r{text-align:right;color:#d5dce6}
+.fxw .bar{height:24px;border-radius:14px;overflow:hidden;display:flex;box-shadow:0 0 0 2px rgba(255,214,120,.4)}
+.fxw .bar div{height:100%}
+.fxw .g{background:linear-gradient(90deg,#a8701c,#ffd666 45%,#fff3c4 60%,#f3bd4d);background-size:200% 100%}
+.fxw .v{flex:1;background:linear-gradient(90deg,#8c96a4,#e6ebf1)}
+.fxl{text-align:center;font-size:19px;font-weight:900;letter-spacing:2.5px;color:#cdb67f;margin-top:2px}
+.fx2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.fxb{background:linear-gradient(180deg,rgba(255,205,90,.12),rgba(255,205,90,.045));border:1.5px solid rgba(255,214,120,.42);border-radius:16px;padding:5px 14px;min-width:0}
+.fxb.sv{background:linear-gradient(180deg,rgba(200,212,230,.10),rgba(200,212,230,.035));border-color:rgba(200,212,230,.34)}
+.fxe{display:grid;grid-template-columns:62px minmax(0,1fr) auto;gap:14px;align-items:center;min-height:72px;padding:4px 0}
+.fxe+.fxe{border-top:1px solid rgba(255,230,170,.13)}
+.fxe .ph{width:62px;height:62px;border-radius:50%;object-fit:cover;object-position:50% 12%;background:#2a2012;border:2px solid #e8b64c;display:block}
+.sv .fxe .ph{border-color:#aeb8c6;background:#1b2029}
+.fxe .ph.lg{object-fit:contain;padding:7px}
+.fxe .a{font-size:27px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.18}
+.fxe .d{font-size:21px;font-weight:700;color:#d8c69b;line-height:1.22;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sv .fxe .d{color:#b9c2cf}
+.fxe .n{text-align:right;font-size:33px;font-weight:900;color:#ffd666;line-height:1.05;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sv .fxe .n{color:#e6ebf1}.fxe .n.neg,.sv .fxe .n.neg{color:#ff7d7d}
+.fxe .n small{display:block;font-size:19px;color:#cdb67f;font-weight:800}.sv .fxe .n small{color:#a9b3c1}
+.fxe.new{background:linear-gradient(90deg,rgba(255,214,120,.24),transparent);border-radius:12px}
+.fxe.off{opacity:.62}
+.md2 .fxe{min-height:58px;grid-template-columns:50px minmax(0,1fr) auto}.md2 .fxe .ph{width:50px;height:50px}.md2 .fxe .a{font-size:24px}.md2 .fxe .d{font-size:19px}.md2 .fxe .n{font-size:28px}.md2 .fxe .n small{font-size:17px}
+.lv0 .fxe .d{white-space:normal}
+.sm3 .fxe{min-height:51px;grid-template-columns:44px minmax(0,1fr) auto;gap:11px;padding:3px 0}.sm3 .fxe .ph{width:44px;height:44px}.sm3 .fxe .ph.lg{padding:5px}
+.sm3 .fxe .a{font-size:22px}.sm3 .fxe .d{font-size:18px;line-height:1.15}.sm3 .fxe .n{font-size:26px}.sm3 .fxe .n small{font-size:16px}
+.sm2 .fxe{min-height:43px;grid-template-columns:38px minmax(0,1fr) auto;gap:10px;padding:2px 0}.sm2 .fxe .ph{width:38px;height:38px}.sm2 .fxe .ph.lg{padding:4px}
+.sm2 .fxe .w0{display:flex;align-items:baseline;gap:10px;min-width:0}.sm2 .fxe .a{font-size:23px;flex:none}.sm2 .fxe .d{font-size:18px;min-width:0}
+.sm2 .fxe .n{font-size:25px}.sm2 .fxe .n small{display:inline;font-size:17px;margin-left:7px}
+.fxz{font-size:21px;font-weight:700;color:#a99b78;padding:20px 0;text-align:center}
+.fxq{margin-top:14px;text-align:center;text-wrap:balance;font-size:26px;font-weight:800;font-style:italic;color:#fff1c9;line-height:1.3;padding:11px 24px;
+ background:linear-gradient(90deg,transparent,rgba(255,205,90,.17) 18%,rgba(255,205,90,.17) 82%,transparent)}
+.fxk{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.fxk .x{background:linear-gradient(180deg,rgba(255,205,90,.14),rgba(255,205,90,.04));border:1.5px solid rgba(255,214,120,.42);border-radius:16px;padding:9px 12px;text-align:center;min-width:0}
+.fxk .x.sv{background:linear-gradient(180deg,rgba(200,212,230,.11),rgba(200,212,230,.03));border-color:rgba(200,212,230,.34)}
+.fxk .k{font-size:19px;font-weight:900;letter-spacing:1.4px;color:#cdb67f}
+.fxk .v{font-size:52px;font-weight:900;color:#ffd666;line-height:1.12;letter-spacing:-1px;font-variant-numeric:tabular-nums}.fxk .sv .v{color:#e6ebf1}
+.fxk .w{font-size:22px;font-weight:800;color:#fff1c9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fxtp{display:grid;grid-template-columns:minmax(0,1fr) 300px minmax(0,1fr);align-items:center;height:47px}
+.fxtp+.fxtp{border-top:1px solid rgba(255,230,170,.15)}
+.fxtp span{font-size:29px;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#b7aa86}
+.fxtp span:nth-child(2){text-align:center;font-size:20px;letter-spacing:2px;color:#cdb67f}
+.fxtp span:nth-child(3){text-align:right;color:#a3adbb}
+.fxtp .up{color:#ffd666!important;font-size:33px}.fxtp span:nth-child(3).up{color:#fff!important}
+.fxbt{display:grid;grid-template-columns:42px minmax(0,1fr) 84px 92px 84px minmax(0,1fr) 42px;gap:12px;align-items:center;height:47px}
+.fxbt+.fxbt{border-top:1px solid rgba(255,230,170,.13)}
+.fxbt .ph{width:42px;height:42px;border-radius:50%;object-fit:cover;object-position:50% 12%;background:#2a2012;border:2px solid #e8b64c}
+.fxbt .ph.b{border-color:#aeb8c6;background:#1b2029}.fxbt .ph.lg{object-fit:contain;padding:4px}
+.fxbt .a{font-size:25px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fxbt .a.r{text-align:right}
+.fxbt .z{font-size:28px;font-weight:900;text-align:center;color:#8f8467;font-variant-numeric:tabular-nums}
+.fxbt .z.w{color:#ffd666}.fxbt .z.b.w{color:#fff}
+.fxbt .c{text-align:center;font-size:19px;font-weight:900;letter-spacing:1px;color:#1a1207;background:linear-gradient(180deg,#ffe9a3,#d99a2b);border-radius:8px;padding:4px 0}
+.fxd{display:grid;grid-template-columns:170px minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:center;padding:7px 0}
+.fxd+.fxd{border-top:1px solid rgba(255,230,170,.15)}
+.fxd .fxtm{font-size:18px;font-weight:900;color:#cdb67f;line-height:1.25}.fxd .fxtm b{display:block;font-size:30px;color:#ffd666}
+.fxd .l{font-size:24px;font-weight:800;line-height:1.25;color:#ffeab8}.fxd .l.sv{color:#d5dce6}.fxd .l i{font-style:normal;color:#8f8467;font-weight:700}
+.fxd .l b{font-size:20px;color:#cdb67f;font-weight:900}
+"""
+
+ANIM_CSS += """
+@keyframes fx_sh{from{background-position:200% 0}to{background-position:0 0}}
+@keyframes fx_tw{0%,100%{opacity:.15;transform:scale(.6)}50%{opacity:1;transform:scale(1.25)}}
+@keyframes fx_cr{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-7px) scale(1.06)}}
+@keyframes fx_rg{0%,100%{box-shadow:0 0 26px rgba(255,200,80,.5)}50%{box-shadow:0 0 62px rgba(255,205,90,1)}}
+.fxanim .fxg{animation:fx_sh 2s linear infinite;background-image:linear-gradient(100deg,#e8b64c 0%,#ffe9a3 18%,#f3bd4d 34%,#fffbe6 50%,#f3bd4d 66%,#ffe9a3 82%,#e8b64c 100%)}
+.fxanim .fxs{animation:fx_tw 2s ease-in-out infinite}
+.fxanim .fxcr{animation:fx_cr 2s ease-in-out infinite}
+.fxanim .fxav:not(.sv){animation:fx_rg 2s ease-in-out infinite}
+.fxanim .fxw .bar div{background:linear-gradient(90deg,#e9b441,#ffd666)}.fxanim .fxw .bar div+div{background:linear-gradient(90deg,#b4bdc9,#d8dee6)}
+"""
+ANIM_FREEZE += "".join(f".fxanim .fxs:nth-of-type({i}){{animation-delay:calc((var(--t,0) + {i * 0.37 % 2:.2f}) * -1s)!important}}"
+                       for i in range(1, 19))
+_wants_animation_fin = wants_animation
+
+
+def wants_animation(html_text):
+    return _wants_animation_fin(html_text) or ("class='fx fxanim'" in html_text
+                                               and (CONFIG.get("animations") or {}).get("enabled", True))
+
+
+def _fin_card(f, inner, pill="", live=False, anim=True, key="x", title="THE FINAL", sub="", xl=False):
+    """The golden shell, landscape: league, title and pill on one line. Nothing is injected on top of it."""
+    import html as H
+    rng = _FIN_RD(f"stars:{key}")
+    stars = "".join(f"<div class='fxs' aria-hidden='true' style='left:{(rng.uniform(5, 95), rng.uniform(17.5, 23), rng.uniform(79, 85))[i_ % 3]:.1f}%;top:{(rng.uniform(1.8, 4), rng.uniform(4, 14), rng.uniform(4, 14))[i_ % 3]:.1f}%;"
+                    f"width:{w_}px;height:{w_}px;opacity:{rng.uniform(.35, .9):.2f}'></div>" for i_, w_ in enumerate(rng.choice((4, 5, 6, 8)) for _ in range(15)))
+    league = H.escape(CONFIG["nfl"].get("league_name", "League").upper())
+    px = min(104 if xl else 74, int(745 / (max(1, len(title)) * 0.77)))       # one line, whatever the name
+    body = (f"<div class='fx{' fxanim' if anim else ''}'>{stars}<div class='fxf'><i></i><i></i><i></i><i></i></div>"
+            f"<div class='fxt'><div class='lg0'><img src='{NFL_LOGO}'><div>{league}<br>WEEK {f['week']}</div></div>"
+            f"<div class='fxh'><div class='t fxg' style='font-size:{px}px'>{H.escape(title)}</div></div>"
+            f"<div class='rt0'><span class='fxpl{' lv' if live else ''}'>{pill}</span></div></div>"
+            + (f"<div class='fxsub'>{sub}</div>" if sub else "") + inner + "</div>")
+    page = _card("--a:#e8b64c;--h:#ffd666", body, None, FIN_CSS + "body,.card{width:1300px!important}", width=1300)
+    return page.replace("<meta charset='utf-8'>", "<meta charset='utf-8'>" + FIN_FONT, 1)
+
+
+_readable_inline_fin = readable_inline
+
+
+def readable_inline(html_text):
+    """The finals cards are laid out landscape at their real size: the re-sizing pass would only shrink them."""
+    return html_text if "<div class='fx" in html_text else _readable_inline_fin(html_text)
+
+
+def _fin_av(f, r, sv=False):
+    import html as H
+    pe = f["c"]["people"].get(r) or {}
+    n = f["c"]["names"][r]
+    pic = (f"<img src='https://sleepercdn.com/avatars/{H.escape(pe['avatar'])}'>" if pe.get("avatar") else f"<span>{H.escape(n[:1])}</span>")
+    return f"<div class='fxav{' sv' if sv else ''}'>{pic}</div>"
+
+
+def _fin_ph(x, extra=""):
+    if x["pid"].isalpha():
+        return f"<img class='ph lg{extra}' src='https://sleepercdn.com/images/team_logos/nfl/{x['pid'].lower()}.png'>"
+    return f"<img class='ph{extra}' src='https://sleepercdn.com/content/nfl/players/{x['pid']}.jpg'>"
+
+
+def _fin_pc(v):
+    """Win chance as whole numbers that always add up to 100, never 0/100 while it's still alive."""
+    p = int(round(v))
+    return (max(1, min(99, p)))
+
+
+def _fin_bar(f, label="CHANCE OF WINNING THE TITLE"):
+    if f["done"]:
+        return ""
+    w = _fin_pc(f["win"])
+    return (f"<div class='fxw'><div class='q'>{w}%</div><div class='bar'><div class='g' style='width:{w}%'></div><div class='v'></div></div>"
+            f"<div class='q r'>{100 - w}%</div></div><div class='fxl'>{label}</div>")
+
+
+def _fin_quote(line):
+    import html as H
+    return f"<div class='fxq'>{H.escape(line)}</div>" if line else ""
+
+
+def _fin_rec(f, r):
+    s = f["c"]["rosters"][r].get("settings") or {}
+    return f"#{f['c']['seeds'].get(r, '?')} SEED · {s.get('wins', 0)}-{s.get('losses', 0)}"
+
+
+def _fin_ko(dt):
+    return dt.astimezone(UK).strftime("%a %H:%M")
+
+
+def _fin_hero(f, big_a="", big_b="", info_a="", info_b="", mid=""):
+    import html as H
+    nm = f["c"]["names"]
+    ba = f"<div class='fxp fxg'>{big_a}</div>" if big_a else ""
+    bb = f"<div class='fxp fxsl'>{big_b}</div>" if big_b else ""
+    cls = "fxn md" if big_a else "fxn"
+    return (f"<div class='fxv'><div class='fxm'>{_fin_av(f, f['a'])}<div><div class='{cls} fxg'>{H.escape(nm[f['a']])}</div>{ba}<div class='fxi'>{info_a}</div></div></div>"
+            f"<div class='fxc'>{mid}</div>"
+            f"<div class='fxm r'><div><div class='{cls} fxsl'>{H.escape(nm[f['b']])}</div>{bb}<div class='fxi sv'>{info_b}</div></div>{_fin_av(f, f['b'], True)}</div></div>")
+
+
+def _fin_score_row(f):
+    """Avatars, names and the live score."""
+    A, B = f["A"], f["B"]
+    lead = A["points"] - B["points"]
+    mid = ("LEVEL" if abs(lead) < 0.005 else f"{'◀ ' if lead > 0 else ''}{abs(lead):.2f}{' ▶' if lead < 0 else ''}")
+
+    def left(s):
+        if f["done"]:
+            return "all finished"
+        bits = ([f"{s['on']} live"] if s["on"] else []) + ([f"{s['left'] - s['on']} to come"] if s["left"] > s["on"] else [])
+        return f"projected {s['proj']:.1f} · " + (" · ".join(bits) or "all finished")
+    return _fin_hero(f, f"{A['points']:.2f}", f"{B['points']:.2f}", left(A), left(B),
+                     f"<div class='k'>{'MARGIN' if f['done'] else 'LEAD'}</div><div class='w' style='font-size:34px;white-space:nowrap'>{mid}</div>")
+
+
+def _fin_next(f):
+    """The next kick-off that has a finalist's starter in it: (datetime, game, [rows A], [rows B])."""
+    pre = [x for x in f["A"]["rows"] + f["B"]["rows"] if x["state"] == "pre" and x["ko"]]
+    if not pre:
+        return None
+    ko = min(x["ko"] for x in pre)
+    pick = lambda s: [x for x in s["rows"] if x["state"] == "pre" and x["ko"] == ko]  # noqa: E731
+    first = next(x for x in pre if x["ko"] == ko)
+    return ko, first["ev"].get("shortName") or "", pick(f["A"]), pick(f["B"])
+
+
+# ---------- the cards
+def _fin_poster(f, st=None, pill="3PM", day=False):
+    import html as H
+    nm = f["c"]["names"]
+    A, B = f["A"], f["B"]
+
+    def stars(s, sv):
+        top = sorted((x for x in s["rows"] if x["rem"] > 0), key=lambda x: -x["pj"])[:3]
+        out = "".join(f"<div class='fxe'>{_fin_ph(x)}<div><div class='a'>{H.escape(x['name'])}</div><div class='d'>{x['pos']} · {_fin_ko(x['ko'])}</div></div>"
+                      f"<div class='n'>{x['pj']:.1f}<small>proj</small></div></div>" for x in top)
+        return f"<div class='fxb{' sv' if sv else ''}'>{out or chr(0x2705) + ' all finished'}</div>"
+    nx = _fin_next(f)
+    when = ""
+    if nx:
+        due = [H.escape(x["name"]) for x in nx[2] + nx[3]]
+        who = " and ".join(due) if len(due) < 3 else f"{len(due)} starters at once"
+        when = f"{'NEXT UP' if f['begun'] else 'FIRST POINTS'} · {nx[0].astimezone(UK).strftime('%a %H:%M').upper()} · {who.upper()}"
+    if f["begun"]:
+        mid = _fin_score_row(f)
+    else:
+        mid = _fin_hero(f, "", "", f"{_fin_rec(f, f['a'])} · proj {A['proj']:.1f}", f"{_fin_rec(f, f['b'])} · proj {B['proj']:.1f}",
+                        "<div class='fxcr'>👑</div><div class='vs fxg'>V</div>")
+    inner = (mid + _fin_bar(f) + "<div class='fxr'>THE STARS OF THE SHOW</div>"
+             + f"<div class='fx2'>{stars(A, False)}{stars(B, True)}</div>"
+             + (f"<div class='fxr' style='margin-bottom:0'>⏳ {when}</div>" if when else "")
+             + _fin_quote(_fin_banter(f, "pre", f"poster:{day}:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="poster", title="FINAL DAY" if day else "THE FINAL", xl=True,
+                     sub="TONIGHT SOMEBODY LIFTS THE CROWN" if day else "TWO TEAMS LEFT · ONE CROWN")
+
+
+def _fin_finalday(f, st=None, pill="3PM"):
+    return _fin_poster(f, st, pill, day=True)
+
+
+def _fin_tape(f, st=None, pill="8PM"):
+    import html as H
+    c, a, b = f["c"], f["a"], f["b"]
+    wk = f["week"]
+
+    def facts(r):
+        reg = [c["reg"][w][r]["pts"] for w in c["reg"] if r in c["reg"][w]]
+        l3 = [c["hist"][w][r]["pts"] for w in sorted(c["hist"]) if w < wk and r in c["hist"][w]][-3:]
+        po = [c["hist"][w][r]["pts"] for w in range(c["start"], wk) if r in c["hist"].get(w, {}) and c["hist"][w][r]["pts"]]
+        allw = [c["hist"][w][r]["pts"] for w in c["hist"] if w < wk and r in c["hist"][w]]
+        return {"avg": sum(reg) / max(1, len(reg)), "l3": sum(l3) / max(1, len(l3)), "po": sum(po) / max(1, len(po)), "best": max(allw or [0])}
+    A, B = facts(a), facts(b)
+    ra, rb = (c["rosters"][r].get("settings") or {} for r in (a, b))
+
+    def row(lbl, va, vb, fmt="{:.1f}"):
+        ua, ub = (" class='up'" if va > vb else ""), (" class='up'" if vb > va else "")
+        return f"<div class='fxtp'><span{ua}>{fmt.format(va)}</span><span>{lbl}</span><span{ub}>{fmt.format(vb)}</span></div>"
+    wa, wb = int(ra.get("wins") or 0), int(rb.get("wins") or 0)
+    rows = [f"<div class='fxtp'><span{' class=up' if wa > wb else ''}>{wa}-{ra.get('losses', 0)}</span><span>RECORD</span>"
+            f"<span{' class=up' if wb > wa else ''}>{wb}-{rb.get('losses', 0)}</span></div>",
+            row("POINTS A WEEK", A["avg"], B["avg"]), row("PLAYOFF AVERAGE", A["po"], B["po"]),
+            row("LAST 3 WEEKS", A["l3"], B["l3"]), row("BEST WEEK", A["best"], B["best"]),
+            row("PROJECTED FINAL", f["A"]["proj"], f["B"]["proj"])]
+    h2h = _pd_h2h(c, a, b)
+    if h2h:
+        x = sum(1 for _, p, q in h2h if p > q)
+        rows.append(row("HEAD TO HEAD", x, len(h2h) - x, "{:.0f}"))
+    try:
+        o = _fin_origin(f)
+        rows.append(row("STARTERS DRAFTED", o[a][0], o[b][0], "{:.0f}"))
+    except Exception as ex:  # noqa: BLE001
+        _log_plain(f"finals origin: {ex}")
+    last = ""
+    if h2h:
+        w_, p, q = h2h[-1]
+        last = f"<div class='fxl' style='margin-top:8px'>LAST MEETING · WEEK {w_} · {H.escape(c['names'][a if p > q else b]).upper()} WON {max(p, q):.1f}–{min(p, q):.1f}</div>"
+    head = _fin_hero(f, "", "", f"#{c['seeds'].get(a, '?')} SEED", f"#{c['seeds'].get(b, '?')} SEED", "<div class='vs fxg'>V</div>")
+    inner = (head + f"<div class='fxb' style='margin-top:12px;padding:4px 24px'>{''.join(rows)}</div>{last}"
+             + _fin_bar(f) + _fin_quote(_fin_banter(f, "pre", f"tape:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="tape", title="TALE OF THE TAPE")
+
+
+def _fin_battles(f, st=None, pill="3PM"):
+    import html as H
+    order = ["QB", "RB", "WR", "TE", "FLEX", "K", "DEF"]
+    by = lambda s: sorted(s["rows"], key=lambda x: (order.index(x["slot"]) if x["slot"] in order else 9, -x["final"]))  # noqa: E731
+    out, wa, wb = [], 0, 0
+    for x, y in zip(by(f["A"]), by(f["B"])):
+        ua, ub = round(x["final"], 1) > round(y["final"], 1), round(y["final"], 1) > round(x["final"], 1)
+        wa, wb = wa + ua, wb + ub
+        out.append(f"<div class='fxbt'>{_fin_ph(x)}<div class='a'>{H.escape(x['name'])}</div><div class='z{' w' if ua else ''}'>{x['final']:.1f}</div>"
+                   f"<div class='c'>{H.escape(x['slot'])}</div><div class='z b{' w' if ub else ''}'>{y['final']:.1f}</div>"
+                   f"<div class='a r'>{H.escape(y['name'])}</div>{_fin_ph(y, ' b')}</div>")
+    nm = f["c"]["names"]
+    head = (f"<div style='display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20px;margin:4px 6px 8px'>"
+            f"<div class='fxn md fxg'>{H.escape(nm[f['a']])}</div><div class='fxc'><div class='w' style='font-size:40px;line-height:1'>{wa} – {wb}</div><div class='k'>BATTLES WON</div></div>"
+            f"<div class='fxn md fxsl' style='text-align:right'>{H.escape(nm[f['b']])}</div></div>")
+    inner = (head
+             + f"<div class='fxb' style='padding:6px 18px'>{''.join(out)}</div>" + _fin_bar(f)
+             + _fin_quote(_fin_banter(f, "pre", f"battles:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="battles", title=f"THE {len(out)} BATTLES", sub="PROJECTED POINTS, MAN AGAINST MAN")
+
+
+def _fin_schedule(f, st=None, pill="8PM"):
+    import html as H
+    slots = {}
+    for k, s in (("A", f["A"]), ("B", f["B"])):
+        for x in s["rows"]:
+            if x["ko"]:
+                slots.setdefault(x["ko"], {"A": [], "B": []})[k].append(x)
+    out = []
+    big = max(slots, key=lambda t: sum(x["pj"] for k in "AB" for x in slots[t][k]), default=None)
+
+    def names(xs):
+        if not xs:
+            return "<i>nobody</i>"
+        return ", ".join(H.escape(x["last"] or x["name"]) for x in sorted(xs, key=lambda x: -x["pj"])) + f"<br><b>{sum(x['pj'] for x in xs):.1f} projected</b>"
+    for t in sorted(slots):
+        u = t.astimezone(UK)
+        tag = " 🔥" if t == big else ""
+        done = all(x["state"] == "post" for k in "AB" for x in slots[t][k])
+        out.append(f"<div class='fxd'{' style=opacity:.5' if done else ''}><div class='fxtm'>{u.strftime('%A').upper()[:9]}<b>{u.strftime('%H:%M')}{tag}</b></div>"
+                   f"<div class='l'>{names(slots[t]['A'])}</div><div class='l sv'>{names(slots[t]['B'])}</div></div>")
+    nm = f["c"]["names"]
+    head = (f"<div class='fxd' style='padding-bottom:4px'><div></div><div class='fxn md fxg'>{H.escape(nm[f['a']])}</div>"
+            f"<div class='fxn md fxsl'>{H.escape(nm[f['b']])}</div></div>")
+    nx = _fin_next(f)
+    sub = f"NEXT KICK-OFF {nx[0].astimezone(UK).strftime('%A %H:%M').upper()} UK" if nx else "EVERY GAME THAT DECIDES IT"
+    inner = (f"<div class='fxb' style='margin-top:10px;padding:6px 24px'>{head}{''.join(out)}</div>"
+             + _fin_bar(f) + _fin_quote(_fin_banter(f, "pre", f"sched:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="sched", title="ROAD TO GLORY", sub=sub)
+
+
+def _fin_path(f, st=None, pill="8PM"):
+    import html as H
+    c, a, b, wk = f["c"], f["a"], f["b"], f["week"]
+    ser = {r: [(w, c["hist"][w][r]["pts"]) for w in range(1, wk) if r in c["hist"].get(w, {})] for r in (a, b)}
+    vals = [p for r in ser for _, p in ser[r]]
+    lo, hi = min(vals) - 8, max(vals) + 8
+    W_, H_ = 1170, 262
+    X = lambda w: 34 + (w - 1) * (W_ - 68) / max(1, wk - 2)  # noqa: E731
+    Y = lambda p: H_ - 34 - (p - lo) * (H_ - 74) / (hi - lo)  # noqa: E731
+    line = lambda r: " ".join(f"{X(w):.1f},{Y(p):.1f}" for w, p in ser[r])  # noqa: E731
+
+    def peak(r, col):
+        w, p = max(ser[r], key=lambda z: z[1])
+        anchor = "end" if w > wk - 4 else ("start" if w < 3 else "middle")
+        return (f"<circle cx='{X(w):.1f}' cy='{Y(p):.1f}' r='9' fill='{col}'/><text x='{X(w):.1f}' y='{Y(p) - 17:.1f}' text-anchor='{anchor}' "
+                f"font-size='23' font-weight='900' fill='{col}'>{p:.1f}</text>")
+    ticks = "".join(f"<text x='{X(w):.1f}' y='{H_ - 4}' text-anchor='middle' font-size='18' font-weight='800' fill='#a99b78'>{w}</text>" for w in range(1, wk))
+    x0 = X(c["start"]) - (X(2) - X(1)) / 2
+    chart = (f"<svg viewBox='0 0 {W_} {H_}' width='100%' style='display:block'>"
+             f"<rect x='{x0:.1f}' y='0' width='{W_ - x0:.1f}' height='{H_ - 26}' fill='rgba(255,205,90,.12)'/>"
+             f"<text x='{x0 + 10:.1f}' y='22' font-size='18' font-weight='900' fill='#cdb67f'>PLAYOFFS</text>"
+             f"<polyline points='{line(b)}' fill='none' stroke='#c9d2de' stroke-width='5' stroke-linejoin='round' stroke-linecap='round'/>"
+             f"<polyline points='{line(a)}' fill='none' stroke='#ffd666' stroke-width='7' stroke-linejoin='round' stroke-linecap='round'/>"
+             f"{peak(b, '#e6ebf1')}{peak(a, '#ffd666')}{ticks}</svg>")
+    names_r = _po_round_names(c["rounds"], bool(c["byes"]))
+
+    def steps(r, sv):
+        rows = []
+        for rd in range(1, c["rounds"]):
+            for w_, l_, x, y in _pd_round_done(c, rd) or []:
+                if w_ == r:
+                    rows.append(f"<div class='fxe' style='grid-template-columns:minmax(0,1fr) auto'><div><div class='a'>beat {H.escape(c['names'][l_])}</div>"
+                                f"<div class='d'>{names_r(rd).title().rstrip('s')} · by {x - y:.1f}</div></div><div class='n'>{x:.1f}<small>– {y:.1f}</small></div></div>")
+        return f"<div><div class='fxn md {'fxsl' if sv else 'fxg'}' style='margin-bottom:4px'>{H.escape(c['names'][r])}</div><div class='fxb{' sv' if sv else ''}'>{''.join(rows)}</div></div>"
+    inner = (f"<div class='fxb' style='margin:10px 0 10px;padding:10px 16px'>{chart}</div>"
+             + f"<div class='fx2'>{steps(a, False)}{steps(b, True)}</div>" + _fin_bar(f)
+             + _fin_quote(_fin_banter(f, "pre", f"path:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="path", title="HOW THEY GOT HERE", sub="EVERY WEEK OF THE SEASON")
+
+
+def _fin_sim(f, st=None, pill="3PM"):
+    import html as H
+    c = f["c"]
+    A, B = f["A"], f["B"]
+    n = 20000
+    rng = _FIN_RD(f"sim:{datetime.now(UK):%Y%m%d}")
+    ds = [rng.gauss(A["proj"], A["var"] ** .5) - rng.gauss(B["proj"], B["var"] ** .5) for _ in range(n)]
+    aw = sum(1 for d in ds if d > 0)
+    edges = list(range(-100, 101, 10))
+    cnt = [sum(1 for d in ds if (d >= lo or i == 0) and (d < lo + 10 or i == len(edges) - 2)) for i, lo in enumerate(edges[:-1])]
+    top = max(cnt)
+    bars = "".join(f"<div style='flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:210px'>"
+                   f"<div style='height:{max(4, v / top * 204):.0f}px;border-radius:8px 8px 0 0;background:{'linear-gradient(180deg,#fff3c4,#d99a2b)' if lo >= 0 else 'linear-gradient(180deg,#f3f6fa,#8c96a4)'}'></div></div>"
+                   for lo, v in sorted(zip(edges[:-1], cnt), key=lambda z: -z[0]))
+    nail = sum(1 for d in ds if abs(d) < 5) / n * 100
+    blow = sum(1 for d in ds if abs(d) >= 40) / n * 100
+    med = _pd_stats.median(abs(d) for d in ds)
+    nm = {r: H.escape(c["names"][r]) for r in (f["a"], f["b"])}
+    axis = (f"<div style='display:grid;grid-template-columns:1fr auto 1fr;font-size:21px;font-weight:900;margin-top:10px'><span style='color:#ffd666'>◀ {nm[f['a']]} by 90+</span>"
+            f"<span style='color:#cdb67f'>LEVEL</span><span style='color:#d5dce6;text-align:right'>{nm[f['b']]} by 90+ ▶</span></div>")
+    f2 = dict(f, win=aw / n * 100)
+    inner = (f"<div class='fxk' style='grid-template-columns:1fr 1fr;margin-top:10px'><div class='x'><div class='k'>{nm[f['a']]} WINS THIS MANY</div><div class='v' style='font-size:70px'>{aw:,}</div></div>"
+             f"<div class='x sv'><div class='k'>{nm[f['b']]} WINS THIS MANY</div><div class='v' style='font-size:70px'>{n - aw:,}</div></div></div>"
+             + f"<div class='fxr'>HOW MUCH THEY WIN BY</div><div class='fxb' style='padding:18px 22px'><div style='display:flex;gap:8px;align-items:flex-end'>{bars}</div>{axis}</div>"
+             + f"<div class='fxk' style='margin-top:18px'><div class='x'><div class='k'>😱 UNDER 5 POINTS IN IT</div><div class='v'>{nail:.0f}%</div></div>"
+             f"<div class='x'><div class='k'>📏 TYPICAL MARGIN</div><div class='v'>{med:.0f} pts</div></div><div class='x'><div class='k'>💥 40+ POINT THRASHING</div><div class='v'>{blow:.0f}%</div></div></div>"
+             + _fin_quote(_fin_banter(f2, "pre", f"sim:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="sim", title="20,000 FINALS", sub="WE PLAYED IT OUT TWENTY THOUSAND TIMES")
+
+
+def _fin_xfactor(f, st=None, pill="8PM"):
+    """The players who could win it on their own: best week, last three, and their projection."""
+    import html as H
+    c, wk = f["c"], f["week"]
+
+    def col(s, sv):
+        rows = []
+        for x in s["rows"]:
+            if x["rem"] <= 0:
+                continue
+            wks = []
+            for w in range(1, wk):
+                for v in c["hist"].get(w, {}).values():
+                    if x["pid"] in v["pp"]:
+                        wks.append(float(v["pp"][x["pid"]] or 0))
+                        break
+            pl = [v for v in wks if v]
+            if len(pl) >= 3:
+                rows.append((max(pl), sum(pl[-3:]) / 3, x))
+        rows.sort(key=lambda z: -z[0])
+        out = "".join(f"<div class='fxe'>{_fin_ph(x)}<div><div class='a'>{H.escape(x['name'])}</div><div class='d'>last 3 games: {l3:.1f} · proj {x['pj']:.1f}</div></div>"
+                      f"<div class='n'>{best:.1f}<small>best week</small></div></div>" for best, l3, x in rows[:5])
+        return f"<div class='fxb{' sv' if sv else ''}'>{out}</div>", (rows[0] if rows else None)
+    ca, ta = col(f["A"], False)
+    cb, tb = col(f["B"], True)
+    nm = c["names"]
+    head = (f"<div class='fx2' style='margin:8px 0 6px'><div class='fxn md fxg'>{H.escape(nm[f['a']])}</div><div class='fxn md fxsl'>{H.escape(nm[f['b']])}</div></div>")
+    inner = (head + f"<div class='fx2'>{ca}{cb}</div>" + _fin_bar(f)
+             + _fin_quote(_fin_banter(f, "pre", f"xf:{datetime.now(UK):%Y%m%d}", st)))
+    return _fin_card(f, inner, pill, key="xf", title="THE X-FACTORS", sub="THE ONES WHO CAN WIN IT ALONE")
+
+
+def _fin_mood(f):
+    d = f["A"]["points"] - f["B"]["points"]
+    if f["done"]:
+        return "a_won" if d > 0 else "b_won"
+    if not f["begun"]:
+        return "pre"
+    return "level" if abs(d) < 3 else ("a_up" if d > 0 else "b_up")
+
+
+def _fin_state(f, st=None, pill="3PM", title=None):
+    """State of play: the score, everyone who has played, everyone still to come."""
+    import html as H
+    if not f["begun"]:
+        return None
+
+    def col(s, sv):
+        out = []
+        for x in sorted(s["rows"], key=lambda x: ({"in": 0, "post": 1, "pre": 2}[x["state"]], -x["pts"] if x["state"] != "pre" else 0, x["ko"] or now_utc())):
+            if x["state"] == "pre":
+                d, n = f"{x['pos']} · {_fin_ko(x['ko'])}", f"<div class='n' style='opacity:.8'>{x['pj']:.1f}<small>proj</small></div>"
+            else:
+                live = x["state"] == "in"
+                gap = x["pts"] - x["pj"]
+                d = f"{x['pos']} · " + ("🔴 live now" if live else f"{'+' if gap >= 0 else '−'}{abs(gap):.1f} v projected")
+                n = f"<div class='n{' neg' if x['pts'] < 0 else ''}'>{x['pts']:.2f}</div>"
+            out.append(f"<div class='fxe{' off' if x['state'] == 'pre' else ''}' >{_fin_ph(x)}<div class='w0'><div class='a'>{H.escape(x['name'])}</div><div class='d'>{d}</div></div>{n}</div>")
+        return f"<div class='fxb sm2{' sv' if sv else ''}'>{''.join(out)}</div>"
+    t = title or ("STATE OF PLAY" if any(x["rem"] for x in f["A"]["rows"] + f["B"]["rows"]) else "FULL TIME")
+    inner = (_fin_score_row(f) + _fin_bar(f) + "<div style='height:10px'></div>"
+             + f"<div class='fx2'>{col(f['A'], False)}{col(f['B'], True)}</div>"
+             + _fin_quote(_fin_banter(f, _fin_mood(f), f"state:{datetime.now(UK):%Y%m%d%H}", st)))
+    return _fin_card(f, inner, pill, key="state", title=t)
+
+
+def _fin_mvp(s):
+    return max(s["rows"], key=lambda x: x["pts"])
+
+
+def _fin_champion(f, st=None, pill="3PM", whistle=False):
+    import html as H
+    if not f["done"]:
+        return None
+    c = f["c"]
+    aw = f["A"]["points"] >= f["B"]["points"]
+    W, L = (f["A"], f["B"]) if aw else (f["B"], f["A"])
+    nm = lambda r: H.escape(c["names"][r])  # noqa: E731
+    mv = _fin_mvp(W)
+    top = sorted(W["rows"], key=lambda x: -x["pts"])[:3]
+    gap = W["points"] - L["points"]
+    path = []
+    names_r = _po_round_names(c["rounds"], bool(c["byes"]))
+    for rd in range(1, c["rounds"]):
+        for w_, l_, x, y in _pd_round_done(c, rd) or []:
+            if w_ == W["r"]:
+                path.append((names_r(rd).upper(), nm(l_), x, y))
+    path.append(("THE FINAL", nm(L["r"]), W["points"], L["points"]))
+    s = c["rosters"][W["r"]].get("settings") or {}
+    av = _fin_av(f, W["r"]).replace("<div class='fxav", "<div style='width:210px;height:210px;margin:0 auto' class='fxav", 1)
+    road = "".join(f"<div class='x'><div class='k'>{k}</div><div class='v' style='font-size:32px'>{x:.1f}–{y:.1f}</div><div class='w'>v {o}</div></div>" for k, o, x, y in path[-3:])
+    trio = "".join(f"<div class='fxe'>{_fin_ph(x)}<div><div class='a'>{H.escape(x['name'])}</div><div class='d'>{x['pos']}{' · 👑 FINAL MVP' if x is mv else ''}</div></div>"
+                   f"<div class='n'>{x['pts']:.2f}</div></div>" for x in top)
+    note = "<div class='fxl'>CLOSE ONE: SLEEPER CAN STILL MAKE SMALL STAT CORRECTIONS THIS WEEK</div>" if gap < 3 else ""
+    season = (fetch_url(f"{SLEEPER}/state/nfl") or {}).get("season", "")
+    inner = (f"<div style='display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:26px;align-items:center;margin-top:10px'>"
+             f"<div style='text-align:center'><div class='fxcr' style='margin-bottom:-6px'>👑</div>{av}"
+             f"<div class='fxn fxg' style='font-size:{min(76, int(560 / (len(c['names'][W['r']]) * 0.62)))}px;margin-top:6px'>{nm(W['r'])}</div>"
+             f"<div class='fxi' style='font-size:25px'>beat {nm(L['r'])}</div><div class='fxn' style='font-size:44px;color:#fff'>{W['points']:.2f} – {L['points']:.2f}</div></div>"
+             f"<div><div class='fxr' style='margin-top:0'>THE HEROES</div><div class='fxb'>{trio}</div>"
+             f"<div class='fxi' style='text-align:center;margin-top:12px;font-size:24px'>#{c['seeds'].get(W['r'], '?')} seed · {s.get('wins', 0)}-{s.get('losses', 0)} in the season</div></div></div>"
+             + (f"<div class='fxr'>THE ROAD TO THE CROWN</div><div class='fxk'>{road}</div>" if not whistle else "") + note
+             + _fin_quote(_fin_banter(f, "a_won" if aw else "b_won", f"champ:{whistle}", st)))
+    return _fin_card(f, inner, pill, key="champ", title="CHAMPION", sub="THE FINAL WHISTLE HAS GONE" if whistle else f"SEASON {season}", xl=True)
+
+
+def _fin_awards(f, st=None, pill="8PM"):
+    """The night after: the final's awards, all from the real numbers."""
+    import html as H
+    if not f["done"]:
+        return None
+    c = f["c"]
+    players = sleeper_players("nfl")
+    allr = [(x, s["r"]) for s in (f["A"], f["B"]) for x in s["rows"]]
+    who = lambda r: H.escape(c["names"][r])  # noqa: E731
+    mvp = max(allr, key=lambda z: z[0]["pts"])
+    boom = max(allr, key=lambda z: z[0]["pts"] - z[0]["pj"])
+    flop = min(allr, key=lambda z: z[0]["pts"] - z[0]["pj"])
+    bench = []
+    for r in (f["a"], f["b"]):
+        st_ = set(c["live"]["rosters"][r].get("starters") or [])
+        for pid in c["rosters"][r].get("players") or []:
+            if pid not in st_:
+                bench.append((_fin_score(f["stats"].get(pid) or {}, f["sc"]), pid, r))
+    bn = max(bench, default=None)
+    lo = f["A"] if f["A"]["points"] < f["B"]["points"] else f["B"]
+    gap = abs(f["A"]["points"] - f["B"]["points"])
+
+    def box(k, v, x, r, sub):
+        sv = " sv" if r == f["b"] else ""
+        return (f"<div class='x{sv}'><div class='k'>{k}</div><div class='v'>{v}</div><div class='w'>{H.escape(x)}</div>"
+                f"<div class='w' style='font-size:20px;opacity:.8'>{who(r)} · {sub}</div></div>")
+    sg = lambda v: f"{'+' if v >= 0 else '−'}{abs(v):.1f}"  # noqa: E731
+    out = [box("👑 FINAL MVP", f"{mvp[0]['pts']:.2f}", mvp[0]["name"], mvp[1], "top scorer"),
+           box("🚀 BIGGEST BOOM", sg(boom[0]["pts"] - boom[0]["pj"]), boom[0]["name"], boom[1], "v projection"),
+           box("🥶 BIGGEST FLOP", sg(flop[0]["pts"] - flop[0]["pj"]), flop[0]["name"], flop[1], "v projection")]
+    if bn:
+        out.append(box("🪑 LEFT ON THE BENCH", f"{bn[0]:.2f}", _pd_pname(players, bn[1])[0], bn[2], "not started"))
+    k = [x for x in allr if x[0]["pos"] == "K"]
+    if k:
+        z = max(k, key=lambda q: q[0]["pts"])
+        out.append(box("🦵 GOLDEN BOOT", f"{z[0]['pts']:.2f}", z[0]["name"], z[1], "kicker"))
+    out.append(f"<div class='x'><div class='k'>📏 MARGIN</div><div class='v'>{gap:.2f}</div><div class='w'>heartbreak for</div><div class='w' style='font-size:20px;opacity:.8'>{who(lo['r'])}</div></div>")
+    inner = (_fin_score_row(f) + f"<div class='fxk' style='margin-top:14px'>{''.join(out)}</div>"
+             + _fin_quote(_fin_banter(f, _fin_mood(f), "awards", st)))
+    return _fin_card(f, inner, pill, key="awards", title="GOLDEN AWARDS")
+
+
+FIN_CARDS = {"poster": _fin_poster, "finalday": _fin_finalday, "tape": _fin_tape, "battles": _fin_battles, "schedule": _fin_schedule,
+             "path": _fin_path, "sim": _fin_sim, "xfactor": _fin_xfactor, "state": _fin_state, "champion": _fin_champion,
+             "awards": _fin_awards}
+
+
+def finals_build(slot, st=None, theme=None, f=None):
+    """(html, key) for the 15:00 (slot 0) or 20:00 (slot 1) finals card, or None outside the final."""
+    f = f or _fin_full()
+    if not f:
+        return None
+    st = st if st is not None else {}
+    pill = "3PM" if slot == 0 else f"{_fin_cfg()['second_hour'] - 12}PM"
+    rounds = str(f["c"]["rounds"])
+    if theme:
+        order = [theme]
+    elif f["done"]:
+        if slot == 0:
+            if rounds in (st.get("pd_results") or []):
+                return None
+            order = ["champion"]
+        else:
+            if (st.get("fin") or {}).get("awards"):
+                return None
+            order = ["awards"]
+    else:
+        want = FIN_PLAN[datetime.now(UK).weekday()][slot]
+        seen = (st.get("fin") or {}).get("shown") or []
+        order = [want] + [x for x in FIN_ORDER if x not in seen] + list(FIN_ORDER)
+    for t in order:
+        try:
+            page = FIN_CARDS[t](f, st, pill)
+        except Exception as ex:  # noqa: BLE001
+            log(f"finals card {t} error: {ex}")
+            continue
+        if page:
+            return page, t
+    return None
+
+
+_playoff_daily_build_fin = playoff_daily_build
+
+
+def playoff_daily_build(theme=None, st=None):
+    """In the final's week the 15:00 post is a golden one."""
+    if theme is None:
+        try:
+            got = finals_build(0, st)
+        except Exception as ex:  # noqa: BLE001
+            log(f"finals daily error: {ex}")
+            got = None
+        if got:
+            page, t = got
+            if st is not None:
+                st.setdefault("fin", {}).setdefault("shown", []).append(t)
+            key = f"results:{_pd_ctx('nfl')['rounds']}" if t == "champion" else f"final:{t}"
+            return page, {}, "👑 **THE FINAL**", key
+    return _playoff_daily_build_fin(theme, st)
+
+
+def maybe_finals_second(st):
+    """The second post of the day, 20:00 UK, for as long as the final is on (awards the night after)."""
+    cfg = _fin_cfg()
+    if not cfg["enabled"] or not NFL_HOOK or not _fin_on():
+        return
+    now = datetime.now(UK)
+    today = now.strftime("%Y-%m-%d")
+    s = st.setdefault("fin", {})
+    if s.get("eve") == today:
+        return
+    hr = int(cfg["second_hour"])
+    if now.hour < hr:
+        _wb_wake(now.replace(hour=hr, minute=0, second=5, microsecond=0).timestamp())
+        return
+    if now.hour >= hr + 3:
+        return
+    got = finals_build(1, st)
+    if not got:
+        s["eve"] = today
+        return
+    page, t = got
+    if _post_card(NFL_HOOK, page, "", {"author": AU_NFL(), "color": 0xE8B64C}, "final_evening.png"):
+        s["eve"] = today
+        s.setdefault("shown", []).append(t)
+        if t == "awards":
+            s["awards"] = today
+        log(f"finals evening card posted: {t}")
+
+
+# ---------- live: every point of both finalists' starters
+# One post per 10 minutes. The first change opens a post, everything that follows in the next 10 minutes is edited into
+# it (edits don't ping anyone), then the next change opens a new one. The points on the card are added up from the stat
+# lines it has shown, so the plays listed and the totals always agree with each other.
+_FIN_MEM = {}
+_FIN_DESC = ("rec_yd", "rush_yd", "rush_att", "pass_yd", "pass_cmp", "pass_td", "fgm", "fgm_yds", "pts_allow", "rec", "rec_td", "rush_td")
+_FIN_ALLOW = ("pts_allow_0", "pts_allow_1_6", "pts_allow_7_13", "pts_allow_14_20", "pts_allow_21_27", "pts_allow_28_34", "pts_allow_35p")
+
+
+def _fin_base():
+    def get():
+        try:
+            _FIN_MEM["f"] = _fin_ctx()
+        except Exception as ex:  # noqa: BLE001
+            _log_plain(f"finals live: {ex}")
+        return _FIN_MEM.get("f")
+    return _wb_cached(("fin_base",), 120, get)
+
+
+def _fin_line(stats, sc):
+    """The part of a stat line that scores in this league, plus what the wording needs."""
+    return {k: float(stats[k]) for k in list(sc) + [x for x in _FIN_DESC if x not in sc]
+            if isinstance(stats.get(k), (int, float)) and stats[k]}
+
+
+def _fin_what(prev, cur, pos):
+    """What happened between two stat lines, in words: '12-yd catch', '3 catches, 41 yds · TD', '47-yd field goal'."""
+    d = {k: cur.get(k, 0) - prev.get(k, 0) for k in set(prev) | set(cur)}
+    g = lambda k: int(round(d.get(k, 0)))  # noqa: E731
+    counts = [k for k in d if k not in ("rec_yd", "rush_yd", "pass_yd", "fgm_yds", "pts_allow") and k not in _FIN_ALLOW]
+    if any(d[k] < 0 for k in counts):
+        return "stat correction", False
+    many = lambda n, one, more=None: one if n == 1 else f"{n} {more or one + 's'}"  # noqa: E731
+    out, td = [], False
+    if pos == "DEF":
+        t = g("def_td") + g("st_td") + g("def_st_td")
+        if t:
+            out.append(many(t, "TOUCHDOWN"))
+            td = True
+        for k, w, m in (("sack", "sack", None), ("int", "interception", None), ("safe", "safety", "safeties"), ("blk_kick", "blocked kick", None)):
+            if g(k):
+                out.append(many(g(k), w, m))
+        fr, ff = g("fum_rec") + g("st_fum_rec") + g("def_st_fum_rec"), g("ff") + g("st_ff") + g("def_st_ff")
+        if fr:
+            out.append(many(fr, "fumble recovery", "fumble recoveries"))
+        if ff:
+            out.append(many(ff, "forced fumble"))
+        if any(d.get(k) for k in _FIN_ALLOW):
+            out.append("clean sheet bonus" if cur.get("pts_allow_0") else f"{int(cur.get('pts_allow', 0))} points allowed")
+        return " · ".join(out) or "stat correction", td
+    n, y, t = g("pass_cmp"), g("pass_yd"), g("pass_td")
+    if n or y or t:
+        if n == 1 and t <= 1:
+            out.append(f"{y}-yd {'TD pass' if t else 'pass'}")
+        else:
+            out.append(f"{y} pass yds" + (f" · {many(t, 'TD pass', 'TD passes')}" if t else ""))
+        td = td or t > 0
+    if g("pass_int"):
+        out.append(many(g("pass_int"), "interception"))
+    n, y, t = g("rush_att"), g("rush_yd"), g("rush_td")
+    if y or t:
+        if n == 1 and t <= 1:
+            out.append(f"{y}-yd TD run" if t else (f"{y}-yd run" if y >= 0 else f"{-y}-yd loss"))
+        else:
+            out.append((f"{n} runs, " if n > 1 else "") + f"{y} {'yds' if n > 1 else 'rush yds'}" + (f" · {many(t, 'TD run')}" if t else ""))
+        td = td or t > 0
+    n, y, t = g("rec"), g("rec_yd"), g("rec_td")
+    if n or y or t:
+        if n == 1 and t <= 1:
+            out.append(f"{y}-yd {'TD catch' if t else 'catch'}")
+        else:
+            out.append((f"{n} catches, " if n > 1 else "") + f"{y} {'yds' if n > 1 else 'rec yds'}" + (f" · {many(t, 'TD catch', 'TD catches')}" if t else ""))
+        td = td or t > 0
+    if g("fgm"):
+        out.append(f"{g('fgm_yds')}-yd field goal" if g("fgm") == 1 and g("fgm_yds") else many(g("fgm"), "field goal"))
+    if g("xpm"):
+        out.append(many(g("xpm"), "extra point"))
+    if g("pass_2pt") + g("rush_2pt") + g("rec_2pt"):
+        out.append("2-pt conversion")
+    if g("fum_lost"):
+        out.append(many(g("fum_lost"), "lost fumble"))
+    if g("st_td") + g("fum_rec_td"):
+        out.append("return TOUCHDOWN")
+        td = True
+    return " · ".join(out) or "stat correction", td
+
+
+def _fin_headline(f, w):
+    """The big line on the live card: the most dramatic true thing about this spell."""
+    A, B, nm = f["A"]["points"], f["B"]["points"], f["c"]["names"]
+    a0, b0 = w["pre"]
+    s0, s1 = (a0 > b0) - (a0 < b0), (A > B) - (A < B)
+    if s1 and s1 != s0 and (a0 or b0):
+        return f"{nm[f['a'] if s1 > 0 else f['b']].upper()} LEADS"
+    if not a0 and not b0:
+        return "WE ARE LIVE"
+    if w.get("td"):
+        return "TOUCHDOWN" if w["td"] == 1 else "TOUCHDOWN PARTY"
+    if s1 and s1 == s0 and abs(A - B) < 3:
+        return "NECK AND NECK"
+    return "POINTS LAND"
+
+
+def _fin_live_card(f, w):
+    """The live card for one 10-minute spell. f is built from the stat lines shown so far."""
+    import html as H
+    rows = {x["pid"]: x for x in f["A"]["rows"] + f["B"]["rows"]}
+
+    n_max = max(sum(1 for p in w["order"] if p in {x["pid"] for x in s_["rows"]}) for s_ in (f["A"], f["B"]))
+    dens = "" if n_max <= 4 else (" md2" if n_max <= 6 else " sm3")
+
+    def col(s, sv, before):
+        mine = [p for p in reversed(w["order"]) if p in {x["pid"] for x in s["rows"]}]
+        out = []
+        for p in mine:
+            x = rows[p]
+            cur = f["stats"].get(p) or {}
+            d = round(_fin_score(cur, f["sc"]) - _fin_score(w["from"][p], f["sc"]), 2)
+            txt, _ = _fin_what(w["from"][p], cur, x["pos"])
+            out.append(f"<div class='fxe{' new' if p in w.get('last', []) else ''}'>{_fin_ph(x)}<div class='w0'><div class='a'>{H.escape(x['name'])}</div>"
+                       f"<div class='d'>{H.escape(txt)}</div></div>"
+                       f"<div class='n{' neg' if d < 0 else ''}'>{'+' if d >= 0 else '−'}{abs(d):.2f}<small>{x['pts']:.2f} total</small></div></div>")
+        gain = round(s["points"] - before, 2)
+        head = f"<div class='fxi{' sv' if sv else ''}' style='padding:4px 0 2px;font-size:22px'>this spell <b style='color:#fff'>{'+' if gain >= 0 else '−'}{abs(gain):.2f}</b></div>"
+        return f"<div class='fxb lv0{dens}{' sv' if sv else ''}'>{head}{''.join(out) or chr(60) + 'div class=fxz>quiet spell</div>'}</div>"
+    p0, p1 = _fin_pc(w["p0"]), _fin_pc(f["win"])
+    lab = "CHANCE OF WINNING THE TITLE"
+    if p1 != p0 and not f["done"]:
+        lab += f" · {f['c']['names'][f['a'] if p1 > p0 else f['b']].upper()} +{abs(p1 - p0)}%"
+    t0 = datetime.fromtimestamp(w["t0"], timezone.utc).astimezone(UK).strftime("%H:%M")
+    now = datetime.now(UK).strftime("%H:%M")
+    inner = (_fin_score_row(f) + _fin_bar(f, lab)
+             + f"<div class='fxr'>EVERY POINT · {t0}{'' if t0 == now else ' TO ' + now}</div>"
+             + f"<div class='fx2'>{col(f['A'], False, w['pre'][0])}{col(f['B'], True, w['pre'][1])}</div>" + _fin_quote(w.get("line", "")))
+    return _fin_card(f, inner, f"● LIVE {now}", live=True, anim=bool(w.get("td")), key="live", title=_fin_headline(f, w))
+
+
+def _fin_send(st, s, w, f, now):
+    """Post this spell's card, or edit it in place. True when Discord has it."""
+    page = _fin_live_card(f, w)
+    if w.get("id"):
+        png = render_card(page)
+        ok = discord_edit(NFL_HOOK, w["id"], png, "final_live.png") if png else False
+        if ok is None:                                # the post was deleted: put it up again
+            w["id"] = None
+        elif ok and w.get("td") and w.get("fresh_td"):
+            _gif_queue(NFL_HOOK, w["id"], page, "final_live.png")
+    else:
+        _LAST_MSG.clear()
+        ok = _post_card(NFL_HOOK, page, "", {"author": AU_NFL(), "color": 0xE8B64C}, "final_live.png")
+        if ok is True and _LAST_MSG.get("id"):
+            w["id"] = str(_LAST_MSG["id"])
+        elif ok:                                      # sent, but no id came back: it can't be edited, so close it
+            w["t0"] = 0
+    w["at"] = now
+    if ok:
+        w["dirty"], w["fresh_td"], w["last"] = False, False, []
+        w["n"] = w.get("n", 0) + 1
+    return bool(ok)
+
+
+def finals_live_tick(st, now=None, base=None, stats=None, games=None):
+    """Called every loop while the final is on. (now / base / stats / games can be handed in by the tests.)"""
+    cfg = _fin_cfg()
+    if not (cfg["enabled"] and cfg["live"] and NFL_HOOK):
+        return
+    now = now or time.time()
+    f0 = base or _fin_base()
+    if not f0:
+        return
+    s = st.setdefault("fin", {})
+    if s.get("whistle"):
+        return
+    if s.get("wk") != f0["week"]:
+        s.update(wk=f0["week"], base={}, pend=[], win=None)
+    sc = _fin_sc()
+    games = games or _fin_games(f0["week"])
+    players = sleeper_players("nfl")
+    side = {p: k for k, r in (("A", f0["a"]), ("B", f0["b"])) for p in f0["c"]["live"]["rosters"][r].get("starters") or [] if p and p != "0"}
+    ev = {p: games.get((players.get(p) or {}).get("team") or p) for p in side}
+    states = {p: (e["status"]["type"]["state"] if e is not None else "post") for p, e in ev.items()}
+    if all(x == "pre" for x in states.values()):
+        kos = [parse_time(e["date"]).timestamp() for e in ev.values() if e is not None]
+        if kos and stats is None:
+            _wb_wake(min(kos) + 40)
+        return
+    on = any(x == "in" for x in states.values())
+    if on:
+        s["on_at"] = now
+    warm = on or now - s.get("on_at", 0) < 1800          # half an hour after the last whistle still counts as live
+    w = s.get("win")
+    # 1) what changed since the last look
+    if stats is not None or now - _FIN_MEM.get("chk", 0) >= (18 if warm else 600):
+        _FIN_MEM["chk"] = now
+        fresh = stats if stats is not None else _fin_stats(f0["week"], 15 if warm else 590)
+        known = dict(s["base"])
+        for _, ch in s["pend"]:
+            known.update(ch)
+        ch = {}
+        for p in side:
+            if states[p] == "pre" or not fresh.get(p):    # no stat line (yet): nothing to say
+                continue
+            line = _fin_line(fresh[p], sc)
+            if line != known.get(p, {}):
+                ch[p] = line
+        if ch:
+            s["pend"].append([now, ch])
+    # 2) an old spell that still has something unsent goes out before a new one starts
+    span = float(cfg["window_min"]) * 60
+    if w and w.get("dirty") and now - w["t0"] >= span and now - w["at"] >= 5:
+        _fin_send(st, s, w, _fin_full(f0, {**s["base"]}, games), now)
+        if w.get("dirty") and now - w["t0"] >= span + 180:
+            w["dirty"] = False
+    # 3) let through what is past the spoiler delay
+    due_ = [x for x in s["pend"] if now - x[0] >= spoiler_delay()]
+    if due_:
+        s["pend"] = [x for x in s["pend"] if x not in due_]
+        news = {}
+        before = {k: round(sum(_fin_score(s["base"].get(p) or {}, sc) for p in side if side[p] == k), 2) for k in "AB"}
+        old = {p: s["base"].get(p) or {} for _, ch in due_ for p in ch}
+        p0 = _fin_full(f0, {**s["base"]}, games)["win"] if not (w and now - w["t0"] < span) else 0
+        for _, ch in due_:
+            s["base"].update(ch)
+        for p, o in old.items():
+            if abs(_fin_score(s["base"][p], sc) - _fin_score(o, sc)) >= 0.005:
+                news[p] = o
+        if news and not warm and sum(abs(_fin_score(s["base"][p], sc) - _fin_score(o, sc)) for p, o in news.items()) < 2:
+            _log_plain(f"finals: small stat correction applied quietly ({', '.join(news)})")
+            news = {}
+        if news:
+            if not (w and now - w["t0"] < span):
+                w = s["win"] = {"id": None, "t0": now, "at": 0, "from": {}, "order": [], "pre": [before["A"], before["B"]], "p0": p0, "td": 0, "last": []}
+            for p, o in news.items():
+                w["from"].setdefault(p, o)
+                w["order"] = [x for x in w["order"] if x != p] + [p]
+                w["last"] = [x for x in w["last"] if x != p] + [p]
+                pos = "DEF" if p.isalpha() else (players.get(p) or {}).get("position") or ""
+                if _fin_what(o, s["base"][p], pos)[1]:
+                    w["td"] += 1
+                    w["fresh_td"] = True
+            w["dirty"] = True
+    # 4) send: at once for a new spell, then at most every edit_gap seconds
+    if w and w.get("dirty") and now - w["at"] >= (float(cfg["edit_gap"]) if w["at"] else 0):
+        f = _fin_full(f0, {**s["base"]}, games)
+        if "line" not in w:
+            da, db = f["A"]["points"] - w["pre"][0], f["B"]["points"] - w["pre"][1]
+            mood = "a_up" if da > db + 0.5 else ("b_up" if db > da + 0.5 else "level")
+            w["line"] = _fin_banter(f, mood, f"live:{int(w['t0'])}", st, ghost_p=0.07)
+        _fin_send(st, s, w, f, now)
+    if (s["pend"] or (w and w.get("dirty"))) and stats is None:
+        _wb_wake(now + 5)
+    # 5) every starter has finished: ten minutes for the last numbers to settle, then the final whistle
+    if all(x == "post" for x in states.values()):
+        s.setdefault("over_at", now)
+        if now - s["over_at"] >= 600 and not s["pend"] and not (w and w.get("dirty")):
+            f = _fin_full(f0, None if stats is None else stats, games)
+            for k, r in (("A", f["a"]), ("B", f["b"])):
+                off = next((float(m.get("points") or 0) for m in _pd_week_mus("nfl", f["week"], 60) if int(m["roster_id"]) == r), None) if stats is None else None
+                if off is not None and abs(off - f[k]["points"]) > 0.01:
+                    _log_plain(f"finals: our total for roster {r} is {f[k]['points']}, Sleeper says {off}: waiting")
+                    if now - s["over_at"] < 5400:
+                        return
+            page = _fin_champion(f, st, "FULL TIME", whistle=True)
+            if page and _post_card(NFL_HOOK, page, "", {"author": AU_NFL(), "color": 0xE8B64C}, "final_whistle.png"):
+                s["whistle"] = True
+                log("finals: full time posted")
+    else:
+        s.pop("over_at", None)
+
+
+# ---------- the other playoff cards wear gold in the final's week too (tracker and pinned matchups board)
+FIN_SKIN = ("html,body{background:#080603!important}.card{background:#0a0704!important;box-shadow:inset 0 0 0 3px rgba(255,214,120,.6)}"
+            ".bg{opacity:1!important;filter:none!important;background:radial-gradient(900px 380px at 50% -40px,rgba(255,206,92,.38),transparent 72%),"
+            "repeating-conic-gradient(from -4deg at 50% -6%,rgba(255,214,120,.06) 0 4deg,transparent 4deg 11deg),"
+            "linear-gradient(180deg,#1a1207 0%,#0b0805 50%,#120c06 100%)!important}"
+            ".top{color:#e9cf93!important}.top .pill{border-color:#e8b64c!important;color:#ffe3a0!important}"
+            ".h1{background:linear-gradient(100deg,#f3bd4d,#fffbe6 50%,#f3bd4d);-webkit-background-clip:text;background-clip:text;color:transparent!important}"
+            ".hl{border-left-color:#ffd666!important;background:rgba(255,205,90,.12)!important}"
+            ".wbg{grid-template-columns:minmax(0,940px)!important}.wtag{right:auto!important;left:50%!important;transform:translateX(-50%)}"
+            ".pthr,.ptb{grid-template-columns:.82fr .82fr 1.36fr!important}")
+
+
+def _fin_skin(page):
+    return page.replace("</style>", FIN_SKIN + "</style>", 1) if page and _fin_on() else page
+
+
+_playoff_tracker_html_fin = playoff_tracker_html
+
+
+def playoff_tracker_html(ctx, title_date, sport="nfl"):
+    page = _playoff_tracker_html_fin(ctx, title_date, sport)
+    if sport == "nfl" and page and _fin_on():          # two teams left: the odds bars show the true share, not a doubled one
+        page = re.sub(r"(<div class='pc'>(\d+)%</div><div class='bar'><div style='width:)\d+%", r"\g<1>\g<2>%", page)
+    return _fin_skin(page) if sport == "nfl" else page
+
+
+_wb_html_fin = wb_html
+
+
+def wb_html(data, stamp=None):
+    page = _wb_html_fin(data, stamp)
+    try:
+        return _fin_skin(page) if (data or {}).get("sport", "nfl") == "nfl" and (data or {}).get("po") else page
+    except Exception:  # noqa: BLE001
+        return page
+
+
+_run_nfl_fin = run_nfl
+
+
+def run_nfl(st, date=None, force=False):
+    active = _run_nfl_fin(st, date, force)
+    if date is None and not SILENT and not DRY_RUN:
+        for fn, what in ((finals_live_tick, "live points"), (maybe_finals_second, "evening card")):
+            try:
+                fn(st)
+            except Exception as ex:  # noqa: BLE001
+                log(f"finals {what} error: {ex}")
+    return active
+
 
 if __name__ == "__main__":
     main()
