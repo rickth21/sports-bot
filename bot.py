@@ -22439,6 +22439,196 @@ def run_nfl(st, date=None, force=False):
             except Exception as ex:  # noqa: BLE001
                 log(f"finals {what} error: {ex}")
     return active
+# ---------- exit cards for teams knocked out of the playoffs: about THEM, not a stock paragraph (Rick, 30 Dec 2026)
+# The week strip carries on into the playoffs, the story is the game that ended it, the gold tile is the best thing
+# they did all year when they have no first to look forward to, and the bottom strip is a plan built from their roster.
+_elim_data_ko = elim_data
+_elim_story_ko = _elim_story
+_elim_strip_ko = _elim_strip
+_elim_class_watch_ko = _elim_class_watch
+_elim_html_ko = elim_html
+
+
+def _ko_values(sport):
+    """{"rank": {pid: 1..}, "val": {pid: value}} among the players on somebody's roster (FantasyCalc, NFL only)."""
+    if sport != "nfl":
+        return {"rank": {}, "val": {}}
+    vals = {p: v["value"] for p, v in fantasycalc_values()["players"].items()}
+    owned = {p for pe in _league_people(sport).values() for p in pe["players"] if vals.get(p)}
+    order = sorted(owned, key=lambda p: -vals[p])
+    return {"rank": {p: i + 1 for i, p in enumerate(order)}, "val": vals}
+
+
+def elim_data(sport, rid, settings=None, ko=None):
+    d = _elim_data_ko(sport, rid, settings, ko)
+    if not ko:
+        return d
+    try:
+        lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+        s = (settings or league_settings(sport)).get("settings") or {}
+        po = int(s.get("playoff_week_start") or 15)
+        br = fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2) or []
+        d["po_games"], d["po_round"] = [], []
+        for wk in range(po, int(ko["week"]) + 1):
+            pts = {m["roster_id"]: float(m.get("points") or 0) for m in fetch_url(f"{SLEEPER}/league/{lid}/matchups/{wk}", tries=2) or []}
+            games = [m for m in br if int(m.get("r") or 0) == wk - po + 1 and m.get("p") in (None, 1) and m.get("t1") and m.get("t2")]
+            g = next((m for m in games if rid in (m["t1"], m["t2"])), None)
+            opp = (g["t2"] if g["t1"] == rid else g["t1"]) if g else None
+            d["po_games"].append({"wk": wk, "me": pts.get(rid, 0.0), "opp": pts.get(opp) if opp else None, "opp_rid": opp,
+                                  "top": bool(pts) and pts.get(rid, 0.0) >= max(pts.values()) - 0.001})
+            if wk == int(ko["week"]):
+                d["po_round"] = [(pts.get(m["t1"], 0.0), pts.get(m["t2"], 0.0)) for m in games if m is not g]
+        runs = {}
+        for wk in range(1, po):
+            by = {}
+            for m in fetch_url(f"{SLEEPER}/league/{lid}/matchups/{wk}", tries=2) or []:
+                if m.get("matchup_id"):
+                    by.setdefault(m["matchup_id"], []).append((m["roster_id"], float(m.get("points") or 0)))
+            for pair in by.values():
+                if len(pair) == 2:
+                    for (a, pa), (_, pb) in (pair, pair[::-1]):
+                        x = runs.setdefault(a, [0, 0, 0])
+                        x[0] = x[0] + 1 if pa > pb else 0
+                        if x[0] > x[1]:
+                            x[1], x[2] = x[0], wk
+        d["runs"] = runs
+        d["ko_vals"] = _ko_values(sport)
+        d["roster"] = (_league_people(sport).get(rid) or {}).get("players") or []
+        d["ko_ok"] = True
+    except Exception as ex:  # noqa: BLE001
+        log(f"exit card: playoff details unavailable ({ex})")
+    return d
+
+
+def _elim_strip(d):
+    if not d.get("ko_ok"):
+        return _elim_strip_ko(d)
+    G = [g for g in d.get("games") or [] if g["me"] or g["opp"]]
+    chips = "".join(f"<span class='wk {'w' if g['me'] > g['opp'] else 'l'}'><i>{g['wk']}</i>{'W' if g['me'] > g['opp'] else 'L'}"
+                    f"<em>{g['me']:.0f}</em></span>" for g in G)
+    for g in d["po_games"]:
+        r = "BYE" if g["opp"] is None else ("W" if g["me"] > g["opp"] else "L")
+        cls = "by" if g["opp"] is None else ("w" if r == "W" else "l")
+        chips += (f"<span class='wk po {cls}{' end' if g['wk'] == d['ko']['week'] else ''}'><i>{g['wk']}</i>{r}<em>{g['me']:.0f}</em></span>")
+    return f"<div class='wks'>{chips}</div>"
+
+
+def _ko_round(ko):
+    left = ko.get("rounds", 99) - ko["round"]
+    return "THE FINAL" if left <= 0 else ("SEMI-FINAL" if left == 1 else ("WILD CARD" if ko["round"] == 1 else f"ROUND {ko['round']}"))
+
+
+def _ko_stage(ko):
+    left = ko.get("rounds", 99) - ko["round"]
+    return "the final" if left <= 0 else ("the semi-final" if left == 1 else "the wild card round")
+
+
+def _elim_story(d):
+    g = (d.get("po_games") or [None])[-1] if d.get("ko_ok") else None
+    if not g or g["opp"] is None:
+        return _elim_story_ko(d)
+    opp, gap, ko = H_esc(d["names"].get(g["opp_rid"], "?")), g["opp"] - g["me"], d["ko"]
+    goal = "the title" if ko["round"] >= ko.get("rounds", 99) else ("the final" if ko["rounds"] - ko["round"] == 1 else "the semis")
+    t = f"<b>{gap:.1f} points</b> from {goal}. {opp} took {_ko_stage(ko)} <b style='white-space:nowrap'>{g['opp']:.1f}–{g['me']:.1f}</b>."
+    n = max(1, len(d.get("games") or []))
+    avg = d["pf"] / n
+    bye = next((x for x in d["po_games"] if x["opp"] is None and x["top"]), None)
+    if d["po_round"] and all(g["me"] > max(p) for p in d["po_round"]):
+        t += f" Your {g['me']:.1f} beats everybody in the other {'semi' if ko['rounds'] - ko['round'] == 1 else 'games'}."
+    elif avg > g["opp"]:
+        t += f" Your average week ({avg:.1f}) wins that game."
+    elif bye:
+        t += f" The league's top score in week {bye['wk']} came on your bye."
+    return t
+
+
+def _ko_tile(d):
+    """The gold tile for a team with no first next year: the best thing they can say about this season."""
+    rid, runs = d["rid"], d.get("runs") or {}
+    out = []
+    if d.get("pf_rank") == 1:
+        out.append(("1ST", "IN POINTS SCORED", f"{d['pf']:,.0f} pts, more than anybody"))
+    if rid in runs and runs[rid][1] >= 4 and runs[rid][1] == max(v[1] for v in runs.values()):
+        n, end = runs[rid][1], runs[rid][2]
+        alone = sum(1 for v in runs.values() if v[1] == n) == 1
+        out.append((f"{n}", "WINS IN A ROW", f"weeks {end - n + 1}–{end}: {'the' if alone else 'joint'} longest run in the league"))
+    for pos, x in sorted((d.get("rooms") or {}).items(), key=lambda z: z[1]["rank"] or 99):
+        if x["rank"] and x["rank"] <= 3:
+            out.append((_ord(x["rank"]).upper(), f"BEST {pos}{'' if pos in ('QB', 'TE') else 's'}", f"{x['mine']:.0f} pts from the {pos} room"))
+    if d.get("pf_rank") and d["pf_rank"] <= 4:
+        out.append((_ord(d["pf_rank"]).upper(), "IN POINTS SCORED", f"{d['pf']:,.0f} pts this season"))
+    return out[0] if out else None
+
+
+def _elim_class_watch(d):
+    """No first next year: what they've got, where the hole is, and what they can pay with. All from their own roster."""
+    nxt = d["nxt"]
+    if not d.get("ko_ok") or d["sport"] != "nfl" or any(p["rd"] == 1 for p in d["picks"][nxt]["own"]):
+        return _elim_class_watch_ko(d)
+    pl, rank, val = sleeper_players("nfl"), d["ko_vals"]["rank"], d["ko_vals"]["val"]
+    full = lambda p: (pl.get(p) or {}).get("full_name") or p  # noqa: E731
+    pos_of = lambda p: (pl.get(p) or {}).get("position")  # noqa: E731
+    mine = sorted((p for p in d["roster"] if p in rank), key=lambda p: rank[p])
+    stars = [p for p in mine if rank[p] <= 10]
+    if stars and rank[stars[0]] == 1:
+        s1 = f"You own **{full(stars[0])}**, the most valuable player in this league."
+    elif len(stars) >= 2:
+        s1 = f"**{full(stars[0])}** and **{full(stars[1])}** are both among the 10 most valuable players in this league."
+    elif mine:
+        s1 = f"**{full(mine[0])}** is your cornerstone, the {_ord(rank[mine[0]])} most valuable player in this league."
+    else:
+        return _elim_class_watch_ko(d)
+    rooms = d.get("rooms") or {}
+    weak = max((p for p in ("QB", "RB", "WR", "TE") if (rooms.get(p) or {}).get("rank")), key=lambda p: rooms[p]["rank"], default=None)
+    s2 = ""
+    if weak and rooms[weak]["rank"] >= 7:
+        lead = ((d.get("room_who") or {}).get(weak) or [(0, "")])[0]
+        s2 = f" The hole is **{weak}**: {_ord(rooms[weak]['rank'])} of {d['n_teams']}"
+        s2 += f", with **{lead[1]}** on {lead[0]:.0f} pts" if lead[1] else ""
+        s2 += f" and the league's best at {rooms[weak]['best']:.0f}." if weak in ("QB", "TE") else "."
+    strong = min((p for p in ("RB", "WR") if p != weak and (rooms.get(p) or {}).get("rank")), key=lambda p: rooms[p]["rank"], default=None)
+    s3 = ""
+    if strong and rooms[strong]["rank"] <= 4:
+        spare = [p for p in mine if pos_of(p) == strong][1 if strong == "RB" else 2:][:3]
+        spare = [p for p in spare if val.get(p, 0) >= 1500]
+        if spare:
+            nm = [f"**{short_name(full(p))}**" for p in spare]
+            s3 = (f" Your {strong}s rank {_ord(rooms[strong]['rank'])}, so "
+                  + (f"{', '.join(nm[:-1])} or {nm[-1]}" if len(nm) > 1 else nm[0])
+                  + f" can buy {'one' if s2 else 'more'} without weakening the core.")
+    nx = [p for p in d["picks"][nxt]["own"] if p["slot"] and p["rd"] == 2]
+    y2 = any(p["rd"] == 1 and p["orig"] == d["rid"] for p in d["picks"][nxt + 1]["own"])
+    pay = ([f"the **{_pick_txt(2, nx[0]['slot'])}**"] if nx else []) + ([f"your **{nxt + 1} first**"] if y2 else [])
+    s4 = f" You also have {' and '.join(pay)} to spend." if pay else ""
+    return (s1 + s2 + s3 + s4).strip()
+
+
+KO_CSS = (".wk.by{background:rgba(255,209,102,.14);color:#ffe3a3;box-shadow:inset 0 0 0 1.5px rgba(255,209,102,.4);font-size:12px;justify-content:space-between}"
+          ".wks:has(.po){max-width:556px;gap:2px}.wks:has(.po) .wk em{font-size:11px}.ep.sl .big1.kt{font-size:112px}.ep.sl .if{text-wrap:balance}")
+
+
+def elim_html(d):
+    page = _elim_html_ko(d)
+    if not d.get("ko_ok"):
+        return page
+    import html as H
+    nxt = d["nxt"]
+    firsts = [p for p in d["picks"][nxt]["own"] if p["rd"] == 1]
+    page = page.replace("1 PICKS ·", "1 PICK ·").replace("</style>", KO_CSS + "</style>", 1)
+    if firsts:
+        return page
+    tile = _ko_tile(d)
+    a = page.find("<div class='ep sl'>")
+    if tile and a >= 0:
+        e = _div_end(page, a)
+        own = sorted((p for p in d["picks"][nxt]["own"] if p["slot"]), key=lambda p: (p["rd"], p["slot"]))
+        also = ""
+        if own:
+            also = f"<div class='also'>first {nxt} pick: {_pick_txt(own[0]['rd'], own[0]['slot'])}</div>"
+        page = (page[:a] + "<div class='ep sl'><span class='tw a'>✦</span><span class='tw b'>✦</span><span class='tw c'>✦</span>"
+                f"<div class='k'>✨ SILVER LINING</div><div class='big1 kt disp'>{tile[0]}</div>"
+                f"<div class='pj' style='font-size:19px;letter-spacing:3px'>{tile[1]}</div><div class='if'>{H.escape(tile[2])}</div>{also}</div>" + page[e:])
+    return page.replace(f"{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small>", f"{nxt}<br>THE PLAN<small>YOUR WAY BACK</small>")
 
 
 if __name__ == "__main__":
