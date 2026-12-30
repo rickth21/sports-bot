@@ -22600,9 +22600,10 @@ def _ko_tile(d):
 
 
 def _elim_class_watch(d):
-    """No first next year: what they've got, where the hole is, and what they can pay with. All from their own roster."""
+    """Knocked out of the playoffs: what they've got, where the hole is, and what they can fix it with. All from their own
+    roster and picks, so no two cards read the same."""
     nxt = d["nxt"]
-    if not d.get("ko_ok") or d["sport"] != "nfl" or any(p["rd"] == 1 for p in d["picks"][nxt]["own"]):
+    if not d.get("ko_ok") or d["sport"] != "nfl":
         return _elim_class_watch_ko(d)
     pl, rank, val = sleeper_players("nfl"), d["ko_vals"]["rank"], d["ko_vals"]["val"]
     full = lambda p: (pl.get(p) or {}).get("full_name") or p  # noqa: E731
@@ -22635,10 +22636,15 @@ def _elim_class_watch(d):
             s3 = (f" Your {strong}s rank {_ord(rooms[strong]['rank'])}, so "
                   + (f"{', '.join(nm[:-1])} or {nm[-1]}" if len(nm) > 1 else nm[0])
                   + f" can buy {'one' if s2 else 'more'} without weakening the core.")
-    nx = [p for p in d["picks"][nxt]["own"] if p["slot"] and p["rd"] == 2]
+    own = [p for p in d["picks"][nxt]["own"] if p["slot"]]
+    one = [f"the **{_pick_txt(1, p['slot'])}**" for p in own if p["rd"] == 1]
     y2 = any(p["rd"] == 1 and p["orig"] == d["rid"] for p in d["picks"][nxt + 1]["own"])
-    pay = ([f"the **{_pick_txt(2, nx[0]['slot'])}**"] if nx else []) + ([f"your **{nxt + 1} first**"] if y2 else [])
-    s4 = f" You also have {' and '.join(pay)} to spend." if pay else ""
+    pay = [f"the **{_pick_txt(2, p['slot'])}**" for p in own if p["rd"] == 2][:1] + ([f"your **{nxt + 1} first**"] if y2 else [])
+    if one and s2:
+        s4 = f" {'The' + one[0][3:]} is a shot at one in the draft" + (f", with {' and '.join(pay)} to trade." if pay else ".")
+    else:
+        have = one[:1] + pay
+        s4 = f" You also have {', '.join(have[:-1]) + ' and ' + have[-1] if len(have) > 1 else have[0]} to spend." if have else ""
     return (s1 + s2 + s3 + s4).strip()
 
 
@@ -22656,8 +22662,9 @@ def elim_html(d):
     nxt = d["nxt"]
     firsts = [p for p in d["picks"][nxt]["own"] if p["rd"] == 1]
     page = page.replace("1 PICKS ·", "1 PICK ·").replace("</style>", KO_CSS + "</style>", 1)
+    plan = lambda h: h.replace(f"{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small>", f"{nxt}<br>THE PLAN<small>YOUR WAY BACK</small>")  # noqa: E731
     if firsts:
-        return page
+        return plan(page) if d["sport"] == "nfl" else page
     tile = _ko_tile(d)
     a = page.find("<div class='ep sl'>")
     if tile and a >= 0:
@@ -22669,7 +22676,7 @@ def elim_html(d):
         page = (page[:a] + "<div class='ep sl'><span class='tw a'>✦</span><span class='tw b'>✦</span><span class='tw c'>✦</span>"
                 f"<div class='k'>✨ SILVER LINING</div><div class='big1 kt disp'>{tile[0]}</div>"
                 f"<div class='pj' style='font-size:19px;letter-spacing:3px'>{tile[1]}</div><div class='if'>{H.escape(tile[2])}</div>{also}</div>" + page[e:])
-    return page.replace(f"{nxt}<br>CLASS WATCH<small>EARLY BOARDS</small>", f"{nxt}<br>THE PLAN<small>YOUR WAY BACK</small>")
+    return plan(page)
 
 
 if __name__ == "__main__":
