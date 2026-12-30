@@ -22459,8 +22459,47 @@ def _ko_values(sport):
     return {"rank": {p: i + 1 for i, p in enumerate(order)}, "val": vals}
 
 
+def draft_finalists(sport, settings=None):
+    """The two teams in the final (known once the semis are done), in draft order: they pick last (Rick, 30 Dec 2026).
+    League order between them until it's played, then the champion has the very last pick."""
+    if sport != "nfl":
+        return []
+    lid = str(CONFIG[sport].get("sleeper_league_id")).strip()
+    settings = settings or league_settings(sport)
+    po = int((settings.get("settings") or {}).get("playoff_week_start") or 15)
+    br = fetch_url(f"{SLEEPER}/league/{lid}/winners_bracket", tries=2) or []
+    m = next((m for m in br if m.get("p") == 1), None)
+    if not m or not isinstance(m.get("t1"), int) or not isinstance(m.get("t2"), int):
+        return []
+    if completed_week(sport, settings) < po + int(m.get("r") or 3) - 2:
+        return []
+    return [m["l"], m["w"]] if m.get("w") and m.get("l") else [m["t1"], m["t2"]]
+
+
+def _draft_last_two(d, sport, settings):
+    """Worst record picks first, but both finalists drop to the last two picks of every round."""
+    fin = draft_finalists(sport, settings)
+    if len(fin) != 2 or not all(r in d["slot"] for r in fin):
+        return
+    if d["slot"][fin[0]] > d["slot"][fin[1]]:
+        br = fetch_url(f"{SLEEPER}/league/{str(CONFIG[sport].get('sleeper_league_id')).strip()}/winners_bracket", tries=2) or []
+        if not any(m.get("p") == 1 and m.get("w") for m in br):
+            fin = fin[::-1]
+    order = [r for r in sorted(d["slot"], key=lambda r: d["slot"][r]) if r not in fin] + fin
+    d["slot"] = {r: i + 1 for i, r in enumerate(order)}
+    d["finalists"] = fin
+    own = d["picks"][d["nxt"]]["own"]
+    for p in own:
+        p["slot"] = d["slot"].get(p["orig"])
+    own.sort(key=lambda p: (p["rd"], p["orig"] != d["rid"], p["slot"] or 99))
+
+
 def elim_data(sport, rid, settings=None, ko=None):
     d = _elim_data_ko(sport, rid, settings, ko)
+    try:
+        _draft_last_two(d, sport, settings)
+    except Exception as ex:  # noqa: BLE001
+        log(f"draft order: finalists unavailable ({ex})")
     if not ko:
         return d
     try:
@@ -22609,6 +22648,8 @@ KO_CSS = (".wk.by{background:rgba(255,209,102,.14);color:#ffe3a3;box-shadow:inse
 
 def elim_html(d):
     page = _elim_html_ko(d)
+    if d.get("finalists"):
+        page = page.replace("— worst record picks first</span>", "— worst record picks first, the two finalists last</span>")
     if not d.get("ko_ok"):
         return page
     import html as H
